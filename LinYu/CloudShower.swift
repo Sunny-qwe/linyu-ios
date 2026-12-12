@@ -169,6 +169,18 @@ enum CloudShower {
         }
     }
 
+    /// 关阀要下发的订单号。服务端确认的原订单优先；状态查询未知（断网、响应无法归属）时，
+    /// 只要本地还握着原订单号就照常下发关阀、之后再复核确认——未知不等于没在出水，
+    /// 不能因为查不到状态就连关阀指令都不发。两者皆无才无从下发，返回 nil 报未确认保留重试。
+    static func closeOrderNo(presence: OrderPresence, localOrderNo: String) -> String? {
+        switch presence {
+        case let .original(no): return no
+        case .unknown:
+            return localOrderNo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : localOrderNo
+        case .idle, .differentOrder: return nil
+        }
+    }
+
     static func close(snCode: String, orderNo: String, project: ProjectAuthContext? = nil,
                       confirmationPause: @escaping @Sendable () async throws -> Void = {
                           try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -177,11 +189,14 @@ enum CloudShower {
         guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
         guard !snCode.isEmpty else { return .failed("设备信息不完整") }
 
-        // 只对同一设备当前仍归本账户的原订单发送关阀。已有本地号也不能跳过核对。
+        // 已确认结束/被替换的不再下发；状态未知但本地握有原订单号时仍下发关阀，
+        // 再走下面的复核确认（见 closeOrderNo）。复核不过仍是 unconfirmed，不假报成功。
         let initial = await orderPresence(snCode: snCode, orderNo: orderNo, project: project)
         guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
         if let ended = initial.ended { return ended }
-        guard case let .original(no) = initial else { return .unconfirmed("当前订单未确认，请稍后重试") }
+        guard let no = closeOrderNo(presence: initial, localOrderNo: orderNo) else {
+            return .unconfirmed("当前订单未确认，请稍后重试")
+        }
         if orderNo.isEmpty { ActiveOrderStore.updateOrderNo(snCode: snCode, orderNo: no) }
 
         let resp: APIResponse<EmptyData>

@@ -218,12 +218,19 @@ struct MainScreenView: View {
                 isOwner: owner,
                 onDismiss: { detailDevice = nil },
                 onConfirm: { confirmOpen(d) },
-                onStop: (active && owner && isBle) ? {
-                    guard let p = scanner.peripheral(forSn: sn) else {
+                // 允许从首页直接结束本机用水（云端与蓝牙表都行）：蓝牙表在部分项目拿不到
+                // 订单号，恢复用水会被挡在用水页之外；云端表也不必先进用水页才能停。
+                // 仅订单归属当前账号时开放，避免关掉别人的用水。
+                onStop: (active && owner) ? {
+                    if isBle, scanner.peripheral(forSn: sn) == nil {
                         flow.toast = "这台是蓝牙表，需要先扫描到它才能连接关闭"
                         return
                     }
-                    Task { await flow.stopBleFromHome(device: d, peripheral: p, central: scanner.manager) }
+                    Task {
+                        await flow.stopDeviceFromHome(snCode: sn, device: d,
+                                                      peripheral: scanner.peripheral(forSn: sn),
+                                                      central: scanner.manager)
+                    }
                 } : nil,
                 onForceStart: (InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) && isBle && active && !owner) ? {
                     guard let p = scanner.peripheral(forSn: sn) else {
@@ -429,17 +436,42 @@ struct MainScreenView: View {
             }
             Spacer(minLength: 0)
 
-            Button("恢复") {
-                if isCurrent {
-                    onResumeOrder()
-                } else {
-                    Task {
-                        await flow.resume(record: record)
-                        if flow.activeOrder?.snCode == record.snCode { onResumeOrder() }
+            VStack(alignment: .trailing, spacing: 8) {
+                Button("恢复") {
+                    if isCurrent {
+                        onResumeOrder()
+                    } else {
+                        Task {
+                            await flow.resume(record: record)
+                            if flow.activeOrder?.snCode == record.snCode { onResumeOrder() }
+                        }
                     }
                 }
+                .buttonStyle(AccentButtonStyle(colors: colors))
+                // 不进用水页也能直接结束（云端与蓝牙表都行）；仅本机订单开放，
+                // 关阀未确认时活跃订单保留，这张卡片与按钮还在，可重试。
+                if flow.isOwnerFor(record.snCode) {
+                    Button("结束使用") {
+                        Task {
+                            await flow.stopDeviceFromHome(
+                                snCode: record.snCode,
+                                peripheral: scanner.peripheral(forSn: record.snCode),
+                                central: scanner.manager
+                            )
+                        }
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(colors.warning)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(colors.warning, lineWidth: 0.8)
+                    )
+                    .disabled(flow.isStopping)
+                    .opacity(flow.isStopping ? 0.4 : 1)
+                }
             }
-            .buttonStyle(AccentButtonStyle(colors: colors))
         }
         .padding(16)
         .background(colors.activeBg)

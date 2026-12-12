@@ -970,14 +970,25 @@ final class ShowerFlow: ObservableObject {
     /// 这是真机上「一直卡住正在关闭」的直接原因，必须这样拆开。
     ///
     /// 只有**水可能还在流**时才留在页面（让用户能重试）。
-    func close() async {
+    func close(snCode: String? = nil) async {
         if SessionWork.generation == nil {
-            await workScope.run(fallback: ()) { await self.close() }
+            await workScope.run(fallback: ()) { await self.close(snCode: snCode) }
             return
         }
-        guard let order = activeOrder, let token = beginControl() else { return }
-        defer { controlGate.finish(token) }
-        await performClose(order)
+        if let order = activeOrder, snCode == nil || order.snCode == snCode {
+            guard let token = beginControl() else { return }
+            defer { controlGate.finish(token) }
+            await performClose(order)
+            return
+        }
+        // 页面目标失效（当前订单已清/已切换）但这台设备仍有活跃订单记录时，
+        // 按 snCode 重新捕获当前记录再停——不能只弹一句提示就把用户晾在出水状态里。
+        guard let snCode, !snCode.isEmpty else { return }
+        guard ActiveOrderStore.find(snCode) != nil else {
+            toast = "原订单已结束"
+            return
+        }
+        await stopDeviceFromHome(snCode: snCode)
     }
 
     private func performClose(_ order: ActiveOrder) async {
@@ -985,9 +996,13 @@ final class ShowerFlow: ObservableObject {
         isStopping = true
         defer { isStopping = false }
         let elapsed = order.elapsedSeconds
-        let automatic = pendingAutoClose
-        pendingAutoClose = false
-        stopTimer()
+        // 首页停非当前订单时，计时器与自动关停标记属于正在显示的那一单，不能抢清。
+        let isCurrent = activeOrder?.snCode == order.snCode
+        let automatic = isCurrent && pendingAutoClose
+        if isCurrent {
+            pendingAutoClose = false
+            stopTimer()
+        }
 
         AppLog.shared.i("=== 开始关阀 \(order.snCode)，已用 \(order.elapsedSeconds)s，通道=\(order.channel) ===")
 
@@ -1028,8 +1043,10 @@ final class ShowerFlow: ObservableObject {
                 settledOrder.orderNo = ActiveOrderStore.find(order.snCode)?.orderNo ?? ""
             }
             let pending = recordClosedOrder(settledOrder, elapsed: elapsed)
-            // 已留恢复记录，退出使用页后可继续异步结算。
-            activeOrder = nil
+            // 已留恢复记录，退出使用页后可继续异步结算。首页停非当前订单时
+            // 只清目标记录，不能把正在显示的另一单一起清掉（对照 closeBle）。
+            if activeOrder?.snCode == order.snCode { activeOrder = nil }
+            else { markFinished(order.snCode) }
             let replacementOwner = r.replacingOrderOwner
             if let replacementOwner { deviceOwner[order.snCode] = replacementOwner }
             toast = replacementOwner == nil ? "热水器已关闭" : "本次用水已结束"
@@ -1049,18 +1066,31 @@ final class ShowerFlow: ObservableObject {
         }
     }
 
-    /// 首页详情弹窗直接结束蓝牙用水（对照 Android `MainViewModel.stopDeviceFromHome`）
-    func stopBleFromHome(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?) async {
+    /// 首页直接结束用水（活跃订单卡片「结束使用」/ 设备详情「结束用水」，
+    /// 对照 Android `MainViewModel.stopDeviceFromHome`）。
+    ///
+    /// 不走 `resume`：恢复流程要为云端表核对订单号，而蓝牙表在部分项目里
+    /// 根本不返回订单号，用户就会被卡在「进不了用水页」也「停不了」之间。
+    /// 云端与蓝牙表都按活跃订单记录重建目标，复用用水页同一套
+    /// 关阀 + 结算 + 通知逻辑；未确认 / 失败时保留活跃订单，入口还在，可重试。
+    /// 仅订单归属当前账号时开放，避免关掉别人的用水。
+    func stopDeviceFromHome(snCode: String, device: DeviceInfo? = nil,
+                            peripheral: CBPeripheral? = nil, central: CBCentralManager? = nil) async {
         if SessionWork.generation == nil {
             await workScope.run(fallback: ()) {
-                await self.stopBleFromHome(device: device, peripheral: peripheral, central: central)
+                await self.stopDeviceFromHome(snCode: snCode, device: device,
+                                              peripheral: peripheral, central: central)
             }
             return
         }
-        let sn = device.snCode ?? ""
+        let sn = snCode
         guard !sn.isEmpty else { return }
         if activeOrder?.snCode == sn {
-            await close()
+            await close(snCode: sn)
+            return
+        }
+        guard isOwnerFor(sn) else {
+            toast = "设备当前被他人使用"
             return
         }
         guard let record = ActiveOrderStore.find(sn) else {
@@ -1069,19 +1099,32 @@ final class ShowerFlow: ObservableObject {
         }
         guard let token = beginControl() else { return }
         defer { controlGate.finish(token) }
-        guard let project = try? await ProjectAuthRepository.context(snCode: sn, device: device),
+        let knownDevice = device ?? cachedDevice(sn)
+        guard let project = try? await ProjectAuthRepository.context(snCode: sn, device: knownDevice),
               workScope.isCurrent,
+              ActiveOrderStore.find(sn) == record,
               record.authOwner == nil || record.authOwner == project.owner else {
             toast = "订单状态已变化，请刷新"
             return
         }
+        // 通道以活跃订单记录为准；旧记录缺字段时才看台账标记 / 蓝牙标记。
+        let isBle = record.isBluetooth == true || knownDevice?.needsBluetoothControl == true ||
+            (record.isBluetooth == nil && Prefs.isBleDevice(sn))
+        let targetDevice = knownDevice ?? DeviceInfo(
+            deviceId: nil, deviceName: record.deviceName, deviceDesc: nil,
+            macAddress: record.deviceMac, realMac: nil, snCode: sn,
+            bigTypeId: nil, bigTypeName: nil, smallTypeId: nil, smallTypeName: nil,
+            projectId: Int(project.projectId), isBle: isBle,
+            roomName: nil, buildingName: nil, floorName: nil,
+            withholdMoney: nil, communicationTypeId: nil
+        )
         let startedAt = Prefs.startedAt(sn)
-        let recovery = BleRecoveryStore.read(owner: AppNotifications.accountKey, snCode: sn,
-                                             orderNo: record.orderNo, startedAt: startedAt)
+        let recovery = isBle ? BleRecoveryStore.read(owner: AppNotifications.accountKey, snCode: sn,
+                                                     orderNo: record.orderNo, startedAt: startedAt) : nil
         if let peripheral { currentPeripheral = peripheral }
         if let central { currentCentral = central }
         let tempOrder = ActiveOrder(
-            device: device,
+            device: targetDevice,
             snCode: sn,
             orderNo: record.orderNo,
             consumeDate: recovery?.consumeDate ?? "",
@@ -1089,7 +1132,7 @@ final class ShowerFlow: ObservableObject {
             randomNumber: recovery?.randomNumber ?? "",
             startedAt: startDate(sn),
             preDeductMoney: record.preDeduct,
-            channel: .ble,
+            channel: isBle ? .ble : .cloud,
             project: project,
             autoDisConSec: 0
         )

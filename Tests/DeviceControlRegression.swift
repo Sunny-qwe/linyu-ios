@@ -126,11 +126,38 @@ enum DeviceControlRegression {
             check(ApiClient.postPaths == [usingPath], "同账户另一订单也不能用旧订单动作关闭")
         } else { check(false, "识别同账户的另一订单") }
 
+        // 状态响应无法归属（他设备）时，本地握有原订单号仍下发关阀再复核；
+        // 复核一直无法确认原单结束时保持未确认，绝不假报成功。
         ApiClient.postPaths = []
         ApiClient.postResponses[usingPath] = foreign.replacingOccurrences(of: "\"isOwner\":false", with: "\"isOwner\":false,\"snCode\":\"B\"")
-        if case .unconfirmed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project) {
-            check(ApiClient.postPaths == [usingPath], "响应明确属于其他设备不能判定原单结束或发出关阀")
-        } else { check(false, "忽略他设备的占用响应") }
+        if case .unconfirmed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project,
+                                                       confirmationPause: {}) {
+            check(ApiClient.postPaths == [usingPath, closePath] + Array(repeating: usingPath, count: 9),
+                  "状态未知但本地有原订单号时下发关阀并复核，无法确认不假报成功")
+        } else { check(false, "状态未知时带本地订单号关阀并复核") }
+
+        // 预检状态未知（占用但无归属信息）、关阀后复核空闲 → 已关闭，只发一次关阀。
+        ApiClient.postPaths = []
+        var unknownReads = 0
+        ApiClient.onPost = {
+            guard ApiClient.postPaths.last == usingPath else { return }
+            unknownReads += 1
+            ApiClient.postResponses[usingPath] = unknownReads == 1
+                ? #"{"success":false,"errorCode":307,"data":null}"# : idle
+        }
+        if case .closed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project,
+                                                  confirmationPause: {}) {
+            check(ApiClient.postPaths == [usingPath, closePath, usingPath],
+                  "预检未知时凭本地订单号下发关阀，复核空闲才算关闭")
+        } else { check(false, "预检未知时凭本地订单号关阀") }
+        ApiClient.onPost = nil
+        check(CloudShower.closeOrderNo(presence: .unknown, localOrderNo: "order-A") == "order-A" &&
+              CloudShower.closeOrderNo(presence: .unknown, localOrderNo: " ") == nil &&
+              CloudShower.closeOrderNo(presence: .original("order-A"), localOrderNo: "stale") == "order-A" &&
+              CloudShower.closeOrderNo(presence: .idle, localOrderNo: "order-A") == nil &&
+              CloudShower.closeOrderNo(presence: .differentOrder(ownedByCurrentAccount: false),
+                                       localOrderNo: "order-A") == nil,
+              "关阀订单号：未知用本地号，已结束/被替换不再下发")
 
         ApiClient.postPaths = []
         ApiClient.onPost = {

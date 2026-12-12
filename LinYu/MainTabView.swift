@@ -80,7 +80,7 @@ struct MainTabView: View {
                     isStopping: flow.isStopping,
                     keepScreenOnPluginInstalled: hasPlugin(InstalledPlugins.keepScreenOnID),
                     backgroundPluginInstalled: backgroundPluginInstalled,
-                    onStop: { Task { await flow.close() } },
+                    onStop: { Task { await flow.close(snCode: order.snCode) } },
                     onMinimize: minimizeShower
                 )
                 .simultaneousGesture(
