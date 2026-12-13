@@ -114,8 +114,10 @@ final class ShowerFlow: ObservableObject {
     @Published private(set) var errorKind: ShowerErrorKind = .other
     /// 306 之后要问用户「要不要改用蓝牙」
     @Published var bleConfirmDevice: DeviceInfo?
-    /// 蓝牙实测处于占用态且已装「忽略蓝牙占用」插件时，直接弹出二次确认框
+    /// 蓝牙实测处于占用态时，直接弹出二次确认框（中断并使用，内置功能，不再需要插件）
     @Published var forceReplaceConfirmDevice: DeviceInfo?
+    /// 云端开阀发现他人占用时，弹出「中断并使用」二次确认框
+    @Published var interruptConfirmDevice: DeviceInfo?
     private var bleOccupiedSn: Set<String> = []
     /// 轻提示
     @Published var toast: String? {
@@ -361,7 +363,8 @@ final class ShowerFlow: ObservableObject {
             await openBle(device, peripheral: peripheral, central: central,
                           allowNewOrder: allowNewOrder, forceReplace: forceReplace)
         } else if forceReplace {
-            errorMessage = "仅蓝牙水表支持强制结束当前用水"
+            // 云端表：先中断他人会话并确认空闲，再开始自己的用水
+            await interruptCloudThenOpen(device)
         } else {
             await openCloud(device, allowNewOrder: allowNewOrder)
         }
@@ -411,6 +414,18 @@ final class ShowerFlow: ObservableObject {
 
     func dismissForceReplace() {
         forceReplaceConfirmDevice = nil
+    }
+
+    func confirmInterrupt() async {
+        guard workScope.isCurrent else { return }
+        guard let device = interruptConfirmDevice else { return }
+        interruptConfirmDevice = nil
+        await open(device: device, peripheral: nil, central: nil,
+                   allowAutoDeduct: true, forceReplace: true)
+    }
+
+    func dismissInterrupt() {
+        interruptConfirmDevice = nil
     }
 
     func clearError() {
@@ -493,8 +508,10 @@ final class ShowerFlow: ObservableObject {
                 settlementRevision += 1
                 toast = "原订单已结束，设备当前被他人使用"
             } else {
+                // 不再死胡同报错：给「中断并使用」二次确认（对方可能还没洗完，必须用户确认）
                 openingOccupied = true
-                errorMessage = "该设备正在被他人使用"
+                deviceOwner[sn] = false
+                interruptConfirmDevice = device
             }
 
         case .deviceOffline:
@@ -521,6 +538,72 @@ final class ShowerFlow: ObservableObject {
                 errorMessage = msg
             }
         }
+    }
+
+    /// 云端「中断并使用」：结束他人会话 → 确认空闲 → 开始自己的用水。
+    /// 服务端拒绝中断时不假报成功：有预计剩余时间且不久就等它自然结束再自动开始，
+    /// 否则如实报错并给出预计时间。自己的订单绝不走这条路。
+    private func interruptCloudThenOpen(_ device: DeviceInfo) async {
+        let sn = device.snCode ?? ""
+        let project: ProjectAuthContext
+        do {
+            project = try await ProjectAuthRepository.context(snCode: sn, device: device)
+        } catch {
+            guard workScope.isCurrent else { return }
+            errorMessage = LoginFeedback.message(error, fallback: "设备账户不可用")
+            return
+        }
+        guard workScope.isCurrent else { return }
+        openingText = "正在结束对方会话…"
+        AppLog.shared.i("=== 云端中断他人占用 \(device.displayName)（sn=\(sn)）===")
+        switch await CloudShower.interruptOthers(snCode: sn, project: project) {
+        case .freed:
+            guard workScope.isCurrent else { return }
+            deviceOwner[sn] = true
+            toast = "已结束对方会话，正在开始你的用水"
+            await openCloud(device, allowNewOrder: true)
+        case .ownOrder:
+            deviceOwner[sn] = true
+            errorMessage = "这是你自己的订单，请用「恢复使用」或「结束用水」，不会中断自己的用水"
+        case let .stillOccupied(expireSeconds, closeAccepted, message):
+            deviceOwner[sn] = false
+            // 关阀已受理可能只是生效慢，多等一会儿；服务端拒绝则只在预计很快结束时等。
+            let waitSeconds = expireSeconds.map { min($0 + 15, 600) } ?? (closeAccepted ? 30 : 0)
+            guard waitSeconds > 0 else {
+                errorMessage = expireSeconds.map {
+                    "\(message)。对方会话预计约 \(max(1, ($0 + 59) / 60)) 分钟后结束，届时再点开始即可"
+                } ?? "\(message)，请稍后重试"
+                return
+            }
+            if await waitForCloudIdle(snCode: sn, project: project, seconds: waitSeconds) {
+                guard workScope.isCurrent else { return }
+                deviceOwner[sn] = true
+                toast = "设备已空闲，正在开始你的用水"
+                await openCloud(device, allowNewOrder: true)
+            } else if workScope.isCurrent {
+                errorMessage = expireSeconds.map {
+                    "\(message)，等待后仍未空闲。对方会话预计约 \(max(1, ($0 + 59) / 60)) 分钟后结束，请稍后再试"
+                } ?? "\(message)，请稍后重试"
+            }
+        case let .failed(message):
+            errorMessage = message
+        }
+    }
+
+    /// 等云端设备变空闲（每 5 秒查一次），带倒计时文案。查到自己的订单立即停等。
+    private func waitForCloudIdle(snCode: String, project: ProjectAuthContext, seconds: Int) async -> Bool {
+        var remaining = seconds
+        while remaining > 0 {
+            openingText = "对方会话尚未结束，等待设备空闲…约 \(remaining) 秒"
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard workScope.isCurrent else { return false }
+            remaining -= 5
+            guard let status = try? await CloudShower.queryUsing(snCode: snCode, project: project),
+                  let occupied = status.deviceInUse else { continue }
+            if !occupied { return true }
+            if status.data?.isOwner == true { return false }
+        }
+        return false
     }
 
     // MARK: 蓝牙通道
@@ -585,14 +668,10 @@ final class ShowerFlow: ObservableObject {
         }
         if st.hasPendingSettle, candidate != nil, !forceReplace {
             ble.disconnect()
-            if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
-                Prefs.markBleDevice(sn)
-                bleOccupiedSn.insert(sn)
-                deviceOwner[sn] = false
-                forceReplaceConfirmDevice = device
-            } else {
-                errorMessage = "开启状态未确认，请在官方 App 核对原订单"
-            }
+            Prefs.markBleDevice(sn)
+            bleOccupiedSn.insert(sn)
+            deviceOwner[sn] = false
+            forceReplaceConfirmDevice = device
             return
         }
 
@@ -718,14 +797,10 @@ final class ShowerFlow: ObservableObject {
                         }
                     } else if candidate != nil {
                         ble.disconnect()
-                        if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
-                            Prefs.markBleDevice(sn)
-                            bleOccupiedSn.insert(sn)
-                            deviceOwner[sn] = false
-                            forceReplaceConfirmDevice = device
-                        } else {
-                            errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
-                        }
+                        Prefs.markBleDevice(sn)
+                        bleOccupiedSn.insert(sn)
+                        deviceOwner[sn] = false
+                        forceReplaceConfirmDevice = device
                         return
                     }
                 }
@@ -758,11 +833,6 @@ final class ShowerFlow: ObservableObject {
                 return
             }
             if allowNewOrder, forceReplace {
-                guard InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) else {
-                    ble.disconnect()
-                    errorMessage = "请先在插件管理里安装「抢占开阀（开发中）」，再结束当前用水"
-                    return
-                }
                 if !st.hasPendingSettle {
                     openingText = "正在关闭当前用水阀门…"
                     AppLog.shared.w("蓝牙强制换单：设备 state=\(st.state)，先发 0x22 结束当前用水")
@@ -837,12 +907,8 @@ final class ShowerFlow: ObservableObject {
                 Prefs.markBleDevice(sn)
                 bleOccupiedSn.insert(sn)
                 deviceOwner[sn] = false
-                if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
-                    forceReplaceConfirmDevice = device
-                } else {
-                    openingOccupied = true
-                    errorMessage = "设备当前不可用，请稍后重试"
-                }
+                openingOccupied = true
+                forceReplaceConfirmDevice = device
                 return
             }
         }
@@ -2170,6 +2236,7 @@ final class ShowerFlow: ObservableObject {
         errorMessage = nil
         bleConfirmDevice = nil
         forceReplaceConfirmDevice = nil
+        interruptConfirmDevice = nil
         bleOccupiedSn.removeAll()
         autoClose = nil
         isStarting = false

@@ -253,5 +253,61 @@ enum DeviceControlRegression {
         Session.shared.requestGeneration = UUID()
         check(linked.map(ProjectAuthRepository.isCurrent) == false, "重新登录后旧项目快照失效")
         ApiClient.getResponses.removeValue(forKey: listPath)
+
+        // 中断他人占用：确认 isOwner=false 才下发 closeOrder，复核空闲才算成功
+        let usingPath2 = "/order/tcpDevice/query/rateOrder/using"
+        let closePath2 = "/order/tcpDevice/closeOrder"
+        let foreignOrder = #"{"success":false,"errorCode":307,"data":{"snCode":"A","orderNo":"other-1","isOwner":false,"expireTimes":300}}"#
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath2] = foreignOrder
+        ApiClient.postResponses[closePath2] = #"{"success":true,"data":null}"#
+        ApiClient.onPost = {
+            if ApiClient.postPaths.last == usingPath2, ApiClient.postPaths.contains(closePath2) {
+                ApiClient.postResponses[usingPath2] = #"{"success":true,"data":null}"#
+            }
+        }
+        if case .freed = await CloudShower.interruptOthers(snCode: "A", confirmationPause: {}) {
+            check(ApiClient.postPaths == [usingPath2, closePath2, usingPath2],
+                  "中断他人会话下发关阀并复核空闲才成功")
+        } else { check(false, "中断他人会话下发关阀并复核空闲才成功") }
+        ApiClient.onPost = nil
+
+        // 自己的订单绝不走中断路径
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath2] = #"{"success":false,"errorCode":307,"data":{"snCode":"A","orderNo":"mine","isOwner":true}}"#
+        if case .ownOrder = await CloudShower.interruptOthers(snCode: "A", confirmationPause: {}) {
+            check(ApiClient.postPaths == [usingPath2], "中断路径不关自己的订单")
+        } else { check(false, "中断路径不关自己的订单") }
+
+        // 服务端拒绝中断：如实报仍占用并带预计剩余，不假报成功
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath2] = foreignOrder
+        ApiClient.postResponses[closePath2] = #"{"success":false,"errorCode":403,"errorMessage":"无权操作他人订单","data":null}"#
+        if case let .stillOccupied(expire, accepted, _) =
+            await CloudShower.interruptOthers(snCode: "A", confirmationPause: {}) {
+            check(expire == 300 && !accepted && ApiClient.postPaths == [usingPath2, closePath2],
+                  "服务端拒绝中断时报仍占用与预计剩余")
+        } else { check(false, "服务端拒绝中断时报仍占用与预计剩余") }
+
+        // 对方订单号被服务端隐藏：不下发关阀，只报预计剩余
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath2] = #"{"success":false,"errorCode":307,"data":{"snCode":"A","isOwner":false,"expireTimes":120}}"#
+        if case let .stillOccupied(expire, accepted, _) =
+            await CloudShower.interruptOthers(snCode: "A", confirmationPause: {}) {
+            check(expire == 120 && !accepted && ApiClient.postPaths == [usingPath2],
+                  "无对方订单号时不盲发关阀")
+        } else { check(false, "无对方订单号时不盲发关阀") }
+        ApiClient.postResponses.removeValue(forKey: usingPath2)
+        ApiClient.postResponses.removeValue(forKey: closePath2)
+
+        check(CloudShower.expireRemainingSeconds(300) == 300 &&
+              CloudShower.expireRemainingSeconds(nil) == nil &&
+              CloudShower.expireRemainingSeconds(0) == nil &&
+              CloudShower.expireRemainingSeconds(99_999) == nil,
+              "expireTimes 只接受可信剩余秒数")
+        let epochNow = Date(timeIntervalSince1970: 1_700_000_000)
+        check(CloudShower.expireRemainingSeconds(1_700_000_600, now: epochNow) == 600 &&
+              CloudShower.expireRemainingSeconds(1_700_000_600_000, now: epochNow) == 600,
+              "expireTimes 为到期时间戳时换算剩余秒数")
     }
 }

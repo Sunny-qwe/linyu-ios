@@ -232,17 +232,20 @@ struct MainScreenView: View {
                                                       central: scanner.manager)
                     }
                 } : nil,
-                onForceStart: (InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) && isBle && active && !owner) ? {
-                    guard let p = scanner.peripheral(forSn: sn) else {
+                // 他人占用（云端或蓝牙）都可「中断并使用」，详情弹窗内有二次确认
+                onForceStart: (active && !owner) ? {
+                    if isBle, scanner.peripheral(forSn: sn) == nil {
                         flow.toast = "需要先扫描到该设备才能通过蓝牙关闭当前用水"
                         return
                     }
                     Task {
-                        await flow.open(device: d, peripheral: p, central: scanner.manager,
+                        await flow.open(device: d, peripheral: scanner.peripheral(forSn: sn),
+                                        central: scanner.manager,
                                         allowAutoDeduct: true, forceReplace: true)
                         if flow.activeOrder?.snCode == sn { onResumeOrder() }
                     }
                 } : nil,
+                forceStartIsBluetooth: isBle,
                 isFavorite: favoriteDevice(d).flatMap { homeLayout.favorite(matching: $0) } != nil,
                 onFavorite: { toggleFavorite(d) }
             )

@@ -185,6 +185,8 @@ struct DeviceDetailDialogView: View {
     let onConfirm: () -> Void
     var onStop: (() -> Void)? = nil
     var onForceStart: (() -> Void)? = nil
+    /// 中断方式文案区分：蓝牙直连关阀 / 云端请求服务端结束对方会话
+    var forceStartIsBluetooth: Bool = true
     let isFavorite: Bool
     let onFavorite: () -> Void
 
@@ -228,7 +230,7 @@ struct DeviceDetailDialogView: View {
                     }
                 } actions: {
                     if onForceStart != nil {
-                        DialogTextButton(title: "结束并开始", color: colors.accent) {
+                        DialogTextButton(title: "中断并使用", color: colors.accent) {
                             confirmForceStart = true
                         }
                     }
@@ -257,10 +259,12 @@ struct DeviceDetailDialogView: View {
 
             if confirmForceStart {
                 DialogScrim(onTapOutside: { confirmForceStart = false }) {
-                    AlertCard(title: "结束当前用水并重新开启？", titleAlign: .leading) {
+                    AlertCard(title: "中断对方占用并开始使用？", titleAlign: .leading) {
                         Text(
-                            "这会立即通过蓝牙关闭该设备阀门，确认回到空闲后开始你的计费。" +
-                            "若现场确实有人正在用水，对方出水会被直接中断。请确认现场无人使用后再继续。"
+                            "将结束对方会话并开始你的用水；对方可能还在洗，请确认现场无人使用后再继续。" +
+                            (forceStartIsBluetooth
+                                ? "这会立即通过蓝牙关闭该设备阀门，确认回到空闲后开始你的计费。"
+                                : "这会请求服务端结束对方订单，确认设备空闲后开始你的计费；若服务端不接受中断，会提示预计等待时间。")
                         )
                         .font(.system(size: 14))
                         .foregroundStyle(colors.textPrimary)
@@ -269,7 +273,7 @@ struct DeviceDetailDialogView: View {
                         DialogTextButton(title: "取消", color: colors.accent) {
                             confirmForceStart = false
                         }
-                        DialogTextButton(title: "结束并开始", color: colors.warning) {
+                        DialogTextButton(title: "中断并使用", color: colors.warning) {
                             confirmForceStart = false
                             onForceStart?()
                             onDismiss()

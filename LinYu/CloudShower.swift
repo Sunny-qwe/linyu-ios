@@ -249,6 +249,121 @@ enum CloudShower {
         return .unconfirmed("关闭结果未确认，设备可能仍在出水")
     }
 
+    // MARK: - 中断他人占用
+
+    enum InterruptOutcome: Sendable {
+        /// 设备已确认空闲，可以开始自己的用水
+        case freed
+        /// 设备上其实是自己的订单 —— 绝不走中断路径关自己的单
+        case ownOrder
+        /// 仍被他人占用。`closeAccepted` 表示关阀请求已被服务端受理（可能只是还没生效）；
+        /// `expireSeconds` 是服务端给出的预计剩余秒数（拿不到为 nil，不猜）。
+        case stillOccupied(expireSeconds: Int?, closeAccepted: Bool, message: String)
+        case failed(String)
+    }
+
+    /// `expireTimes` 语义未实测确认：可能是剩余秒数，也可能是到期时间戳。
+    /// 只接受能换算成 1 秒～4 小时剩余时间的取值，其余一律当作未知，不向用户报假倒计时。
+    static func expireRemainingSeconds(_ raw: Int?, now: Date = Date()) -> Int? {
+        guard let raw, raw > 0 else { return nil }
+        let remaining: Int
+        if raw > 1_000_000_000_000 {
+            remaining = raw / 1000 - Int(now.timeIntervalSince1970)
+        } else if raw > 1_000_000_000 {
+            remaining = raw - Int(now.timeIntervalSince1970)
+        } else {
+            remaining = raw
+        }
+        return (1...14_400).contains(remaining) ? remaining : nil
+    }
+
+    /// 结束**他人**在云端设备上的会话：先查占用，确认 `isOwner == false` 才拿对方
+    /// orderNo 下发 `closeOrder`（该接口只收 snCode + orderNo，服务端是否允许关他人的单
+    /// 未实测），再轮询复核到空闲才算成功。服务端拒绝或复核仍占用时如实返回
+    /// `stillOccupied`（带 expireTimes 预计剩余），绝不假报已中断。结算由服务端处理，不触碰。
+    static func interruptOthers(snCode: String, project: ProjectAuthContext? = nil,
+                                confirmationPause: @escaping @Sendable () async throws -> Void = {
+                                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                                }) async -> InterruptOutcome {
+        let generation = SessionWork.generation ?? Session.shared.requestGeneration
+        guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+        guard !snCode.isEmpty else { return .failed("设备信息不完整") }
+
+        let initial: APIResponse<UsingOrderData>
+        do {
+            initial = try await queryUsing(snCode: snCode, project: project)
+        } catch {
+            return .failed(LoginFeedback.message(error, fallback: "查询设备状态失败，请重试"))
+        }
+        guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+        guard let occupied = initial.deviceInUse else {
+            return .failed(initial.displayMessage ?? "查询设备状态失败，请重试")
+        }
+        if !occupied { return .freed }
+        if let responseSN = initial.data?.snCode, !responseSN.isEmpty,
+           responseSN.caseInsensitiveCompare(snCode) != .orderedSame {
+            return .failed("设备状态无法确认，请刷新后重试")
+        }
+        if initial.data?.isOwner == true { return .ownOrder }
+        guard initial.data?.isOwner == false else {
+            return .failed("无法确认当前订单归属，未中断")
+        }
+        let expire = expireRemainingSeconds(initial.data?.expireTimes)
+        guard let otherOrderNo = initial.data?.orderNo?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !otherOrderNo.isEmpty else {
+            return .stillOccupied(expireSeconds: expire, closeAccepted: false,
+                                   message: "服务端未提供对方订单号，无法直接中断")
+        }
+
+        var closeAccepted = false
+        var rejectMessage: String?
+        do {
+            let data = try await ApiClient.post(
+                "/order/tcpDevice/closeOrder",
+                form: ["snCode": snCode, "orderNo": otherOrderNo],
+                project: project,
+                tag: "interruptOthers"
+            )
+            let resp = try ApiClient.decodeShell(EmptyData.self, from: data, path: "interruptOthers")
+            if resp.success || resp.errorCode == 307 || resp.displayMessage?.contains("已在") == true {
+                closeAccepted = true
+            } else {
+                rejectMessage = resp.displayMessage
+            }
+        } catch {
+            // 请求发没发出去不确定：靠下面的复核说话，不当成功也不当拒绝
+            AppLog.shared.w("中断他人会话请求异常，靠复核确认：\(LoginFeedback.message(error))")
+        }
+        guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+        if let rejectMessage {
+            AppLog.shared.w("服务端拒绝中断他人会话：\(rejectMessage)")
+            return .stillOccupied(expireSeconds: expire, closeAccepted: false,
+                                   message: "服务端未接受中断：\(rejectMessage)")
+        }
+
+        var latestExpire = expire
+        for attempt in 0...8 {
+            if attempt > 0 {
+                do { try await confirmationPause() } catch { break }
+            }
+            guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+            guard let status = try? await queryUsing(snCode: snCode, project: project),
+                  let stillUsed = status.deviceInUse else { continue }
+            if !stillUsed {
+                AppLog.shared.i("已中断他人会话，设备 \(snCode) 确认空闲")
+                return .freed
+            }
+            if status.data?.isOwner == true { return .ownOrder }
+            if let remaining = expireRemainingSeconds(status.data?.expireTimes) {
+                latestExpire = remaining
+            }
+        }
+        return .stillOccupied(expireSeconds: latestExpire, closeAccepted: closeAccepted,
+                               message: closeAccepted
+                                   ? "已请求结束对方会话，但设备仍被占用"
+                                   : "中断结果未确认，设备可能仍被占用")
+    }
+
     // MARK: - 结算
 
     // 结算逻辑已抽到 `SettlementEngine`（对照 Android 的 `data/SettlementEngine.kt`）：

@@ -502,7 +502,8 @@ struct MainTabView: View {
     private var flowDialogs: some View {
         ZStack {
             if let message = widgets.operationMessage, !flow.isStarting,
-               flow.errorMessage == nil, flow.bleConfirmDevice == nil, flow.forceReplaceConfirmDevice == nil {
+               flow.errorMessage == nil, flow.bleConfirmDevice == nil, flow.forceReplaceConfirmDevice == nil,
+               flow.interruptConfirmDevice == nil {
                 OpeningDialogView(progress: message, title: "正在处理")
             }
             if flow.isStarting {
@@ -529,9 +530,9 @@ struct MainTabView: View {
             }
             if flow.forceReplaceConfirmDevice != nil {
                 ConfirmDialogView(
-                    title: "结束当前用水并重新开启？",
-                    message: "检测到该蓝牙设备当前非空闲（可能有人正在用水，或上一笔记录尚未释放）。继续将通过蓝牙关闭阀门、结清设备记录后开始你的计费；若现场有人正在用水，对方出水会被立即中断。请确认现场无人使用后再继续。",
-                    confirmTitle: "结束并开始",
+                    title: "中断对方占用并开始使用？",
+                    message: "检测到该蓝牙设备当前非空闲（可能有人正在用水，或上一笔记录尚未释放）。将结束对方会话并开始你的用水；对方可能还在洗，请确认现场无人使用后再继续。继续将通过蓝牙关闭阀门、结清设备记录后开始你的计费。",
+                    confirmTitle: "中断并使用",
                     destructive: true,
                     onConfirm: {
                         Task {
@@ -540,6 +541,21 @@ struct MainTabView: View {
                         }
                     },
                     onDismiss: { flow.dismissForceReplace() }
+                )
+            }
+            if flow.interruptConfirmDevice != nil {
+                ConfirmDialogView(
+                    title: "中断对方占用并开始使用？",
+                    message: "该设备正在被他人使用（对方可能已洗完但未结束会话）。将结束对方会话并开始你的用水；对方可能还在洗，请确认现场无人使用后再继续。若服务端不接受中断，会提示预计等待时间并在设备空闲后自动开始。",
+                    confirmTitle: "中断并使用",
+                    destructive: true,
+                    onConfirm: {
+                        Task {
+                            await flow.confirmInterrupt()
+                            if flow.activeOrder != nil { showerMinimized = false }
+                        }
+                    },
+                    onDismiss: { flow.dismissInterrupt() }
                 )
             }
             if let notice = flow.autoClose {
