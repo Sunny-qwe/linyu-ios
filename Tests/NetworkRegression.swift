@@ -95,6 +95,18 @@ final class MockProtocol: URLProtocol {
             check(!shell.success && shell.errorCode == 307, "水控外壳解析不吞掉307分支")
         } catch { check(false, "外壳解析不应因业务失败抛错") }
         do {
+            let mixedRate = Data(#"{"success":true,"errorCode":"0","data":{"downData":"AABB","consumeDate":"20261214214400","preDeductMoney":5.0,"preDeductMoneySend":0,"realMoney":0,"rate":"0.5","minTime":"10","minMoney":"0.1","autoDisConTime":"300","chargeMethod":"1","minChargeUnit":"10"}}"#.utf8)
+            let rate = try ApiClient.decodeShell(BluetoothRateOrderData.self, from: mixedRate, path: "bluetoothRateOrder")
+            check(rate.success && rate.data?.downData == "AABB" && rate.data?.preDeductYuan == 5.0,
+                  "蓝牙费率响应兼容数字与字符串混排字段")
+        } catch { check(false, "蓝牙费率混合类型解析不应失败: \(error)") }
+        do {
+            let failedWithEmptyData = Data(#"{"success":false,"errorCode":"226","errorMessage":"","msg":"余额不足","data":""}"#.utf8)
+            let shell = try ApiClient.decodeShell(BluetoothRateOrderData.self, from: failedWithEmptyData, path: "bluetoothRateOrder")
+            check(!shell.success && shell.errorCode == 226 && shell.displayMessage == "余额不足",
+                  "业务失败且 data 为空串时保留真实错误文案")
+        } catch { check(false, "业务失败带空串 data 不应抛解码异常: \(error)") }
+        do {
             let invalid = Data(#"{"success":"wrong type","data":{"name":"SyntheticPrivateName"}}"#.utf8)
             _ = try ApiClient.decodeShell(AccountInfo.self, from: invalid, path: "accountInfo")
             check(false, "无效个人信息响应应被拒绝")

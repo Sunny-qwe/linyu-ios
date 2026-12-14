@@ -8,7 +8,36 @@ struct APIResponse<T: Decodable>: Decodable {
     let errorMessage: String?
     let msg: String?
 
-    var displayMessage: String? { (errorMessage ?? msg).map { LoginFeedback.chineseMessage($0) } }
+    private enum CodingKeys: String, CodingKey {
+        case success, data, errorCode, errorMessage, msg
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        success = try c.decode(Bool.self, forKey: .success)
+        if let code = try? c.decodeIfPresent(AnyNumber.self, forKey: .errorCode),
+           let v = code.value, v.isFinite {
+            errorCode = Int(v)
+        } else {
+            errorCode = nil
+        }
+        errorMessage = try? c.decodeIfPresent(String.self, forKey: .errorMessage)
+        msg = try? c.decodeIfPresent(String.self, forKey: .msg)
+        // 业务失败（success=false）时服务端可能把 data 返回成 "" / []，
+        // 不能因此抛解码异常而吞掉真正的 errorMessage。
+        if success {
+            data = try c.decodeIfPresent(T.self, forKey: .data)
+        } else {
+            data = try? c.decodeIfPresent(T.self, forKey: .data)
+        }
+    }
+
+    var displayMessage: String? {
+        let raw = [errorMessage, msg]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        return raw.map { LoginFeedback.chineseMessage($0) }
+    }
 }
 
 // MARK: - 登录
@@ -91,12 +120,9 @@ struct DeviceInfo: Decodable {
 
 /// `/order/downRate/bluetooth/rateOrder` 的返回
 ///
-/// ⚠️ 服务端这些数值字段**全是字符串**（实测 projectId=905）：
-/// ```json
-/// "preDeductMoney":"0.0", "preDeductMoneySend":"5.0", "realMoney":"0.0"
-/// ```
-/// 声明成 `Double` 会让整个响应解码失败（`The data couldn't be read...`），
-/// 表现为「解析失败 bluetoothRateOrder」，开阀直接中断。
+/// ⚠️ 服务端不同学校的数值字段可能是字符串（`"5.0"`、`"0.5"`）也可能是数字（`5.0`、`0`），
+/// 一律用 `AnyNumber` 兜住，避免 `JSONDecoder` 因类型不匹配导致整个费率响应解码失败
+/// （表现为「解析失败 bluetoothRateOrder」→「获取计费信息失败，请重试」）。
 struct BluetoothRateOrderData: Decodable {
     /// 要写进设备的费率包原文（**HEX 字符串**），必须原样交给 BLE 层
     let downData: String?
@@ -105,15 +131,15 @@ struct BluetoothRateOrderData: Decodable {
     /// ⚠️ 蓝牙表这条通道可能返回 null，部分学校放在 `liquidOrderNo` —— 结算用 consumeDate + xfData，不依赖它
     let orderNo: String?
     let liquidOrderNo: String?
-    let preDeductMoney: String?
-    let preDeductMoneySend: String?
-    let realMoney: String?
-    let rate: Int?
-    let minTime: Int?
-    let minMoney: Int?
-    let autoDisConTime: Int?
-    let chargeMethod: Int?
-    let minChargeUnit: Int?
+    let preDeductMoney: AnyNumber?
+    let preDeductMoneySend: AnyNumber?
+    let realMoney: AnyNumber?
+    let rate: AnyNumber?
+    let minTime: AnyNumber?
+    let minMoney: AnyNumber?
+    let autoDisConTime: AnyNumber?
+    let chargeMethod: AnyNumber?
+    let minChargeUnit: AnyNumber?
 
     /// 优先 `orderNo`，为空时回退 `liquidOrderNo`（与 Android `BleShowerController` 一致）
     var resolvedOrderNo: String {
@@ -124,12 +150,7 @@ struct BluetoothRateOrderData: Decodable {
 
     /// 展示用：预扣金额（元）
     var preDeductYuan: Double? {
-        Self.yuan(preDeductMoney) ?? Self.yuan(preDeductMoneySend)
-    }
-
-    static func yuan(_ s: String?) -> Double? {
-        guard let s, !s.isEmpty else { return nil }
-        return Double(s)
+        preDeductMoney?.value ?? preDeductMoneySend?.value
     }
 }
 

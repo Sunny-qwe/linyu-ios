@@ -968,18 +968,27 @@ final class ShowerFlow: ObservableObject {
         let rateResp: APIResponse<BluetoothRateOrderData>
         guard workScope.isCurrent else { return }
         do {
-            rateResp = try ApiClient.decode(BluetoothRateOrderData.self, from: rateData, path: "bluetoothRateOrder")
+            // 用 decodeShell 而非 decode：服务端返回 success=false 时（余额不足、设备未启用、
+            // 签名/加密校验失败等）需要保留真实 errorMessage，不能在 catch 里一律吞成「获取计费信息失败」。
+            rateResp = try ApiClient.decodeShell(BluetoothRateOrderData.self, from: rateData, path: "bluetoothRateOrder")
         } catch {
             ble.disconnect()
             errorMessage = failMsg("获取计费信息失败，请重试")
             return
         }
 
-        guard let downHex = rateResp.data?.downData,
+        guard rateResp.success,
+              let downHex = rateResp.data?.downData,
               let downBytes = BleFrame.fromHex(downHex),
               !downBytes.isEmpty
         else {
             ble.disconnect()
+            if !rateResp.success {
+                AppLog.shared.w("蓝牙开阀被拒：code=\(rateResp.errorCode ?? -1) msg=\(rateResp.errorMessage ?? rateResp.msg ?? "")")
+                errorKind = project.projectId == Session.shared.projectId ? .serverRejected : .other
+            } else {
+                AppLog.shared.e("蓝牙费率包无效：len=\(rateResp.data?.downData?.count ?? 0)")
+            }
             errorMessage = failMsg(rateResp.displayMessage ?? "获取计费信息失败，请重试")
             return
         }

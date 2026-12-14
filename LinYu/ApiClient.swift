@@ -325,9 +325,27 @@ struct ApiClient {
     ) throws -> APIResponse<T> {
         do {
             return try JSONDecoder().decode(APIResponse<T>.self, from: data)
+        } catch let err as DecodingError {
+            AppLog.shared.e("解析失败 \(path)（响应大小 \(data.count)B，\(Self.decodingSummary(err))）")
+            throw ApiError.transport("服务响应异常，请重试")
         } catch {
             AppLog.shared.e("解析失败 \(path)（响应大小 \(data.count)B）")
             throw ApiError.transport("服务响应异常，请重试")
+        }
+    }
+
+    /// 仅记录字段路径和解码错误类型，不输出任何原始字段值，避免泄露隐私。
+    private static func decodingSummary(_ error: DecodingError) -> String {
+        func keyPath(_ path: [CodingKey]) -> String {
+            let joined = path.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+            return joined.isEmpty ? "root" : joined
+        }
+        switch error {
+        case .typeMismatch(_, let ctx): return "typeMismatch@\(keyPath(ctx.codingPath))"
+        case .valueNotFound(_, let ctx): return "valueNotFound@\(keyPath(ctx.codingPath))"
+        case .keyNotFound(let key, let ctx): return "keyNotFound@\(keyPath(ctx.codingPath + [key]))"
+        case .dataCorrupted(let ctx): return "dataCorrupted@\(keyPath(ctx.codingPath))"
+        @unknown default: return "decodingError"
         }
     }
 }
