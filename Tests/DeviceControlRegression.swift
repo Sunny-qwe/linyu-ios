@@ -226,5 +226,47 @@ enum DeviceControlRegression {
         Session.shared.requestGeneration = UUID()
         check(linked.map(ProjectAuthRepository.isCurrent) == false, "重新登录后旧项目快照失效")
         ApiClient.getResponses.removeValue(forKey: listPath)
+
+        // Issue #24：queryUsing 提前返回空闲时，持原订单号仍应下发 closeOrder
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[closePath] = idle
+        if case .closed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project) {
+            check(ApiClient.postPaths == [usingPath, closePath, usingPath],
+                  "queryUsing 提前回空闲时仍持原订单号下发 closeOrder 并复核")
+        } else { check(false, "queryUsing 提前回空闲时仍可正常关阀") }
+
+        ApiClient.postPaths = []
+        ApiClient.failPost = false
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[closePath] = #"{"success":false,"errorMessage":"订单已结束"}"#
+        if case .closed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project) {
+            check(ApiClient.postPaths == [usingPath, closePath],
+                  "预检空闲后补发 closeOrder 若返回已结束文案仍正常收口")
+        } else { check(false, "已结束文案应正常收口") }
+
+        ApiClient.postPaths = []
+        var sawCloseNetworkError = false
+        ApiClient.onPost = {
+            if ApiClient.postPaths.last == closePath && !sawCloseNetworkError {
+                sawCloseNetworkError = true
+                ApiClient.failPost = true
+            }
+        }
+        ApiClient.postResponses[usingPath] = idle
+        if case .unconfirmed = await CloudShower.close(snCode: "A", orderNo: "order-A", project: project) {
+            check(true, "预检空闲时若补发 closeOrder 网络失败，保持未确认而非假关闭")
+        } else { check(false, "预检空闲补发 closeOrder 断网不应判已关闭") }
+        ApiClient.failPost = false
+        ApiClient.onPost = nil
+        ApiClient.postResponses.removeValue(forKey: usingPath)
+        ApiClient.postResponses.removeValue(forKey: closePath)
+
+        let stalePreDeduct = #"{"success":true,"errorCode":0,"data":{"consumeMoney":0,"preDeductMoney":5000,"preDeductMoneyAfter":5000}}"#
+        let realSettled = #"{"success":true,"errorCode":0,"data":{"consumeMoney":186,"preDeductMoney":5000,"preDeductMoneyAfter":4814}}"#
+        let realZeroConsume = #"{"success":true,"errorCode":0,"data":{"consumeMoney":0,"preDeductMoney":0,"preDeductMoneyAfter":0}}"#
+        check(SettlementEngine.isUnsettledPreDeductResponse(stalePreDeduct), "识别 Issue #24 未结算全额预扣响应")
+        check(!SettlementEngine.isUnsettledPreDeductResponse(realSettled), "已真实扣费账单不被误拦")
+        check(!SettlementEngine.isUnsettledPreDeductResponse(realZeroConsume), "真实零消费不被误拦")
     }
 }

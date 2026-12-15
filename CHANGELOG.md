@@ -1,5 +1,13 @@
 # 淋浴 iOS 更新记录
 
+## v3.2.2
+
+- 针对蓝牙水表接口（`bluetooth/rateOrder`、`bluetooth/data`、`bluetooth/fail`）覆写请求参数 `phoneSystem=ios` 与 `version=6.5.34`，修复服务端拦截旧客户端参数导致无法开阀报错「系统版本错误」的问题（其他接口参数保持不变）
+- 修复部分 4G 水表连续用水 10~15 分钟后因 `queryUsing` 在线态提前过期被误判「已自动关闭 · ¥0.00」的问题（检测到原单仍处于未结算全额预扣态时保留活跃订单与使用页）
+- 改进云端关阀逻辑：预检返回空闲但本地仍持有原订单号时，仍下发 `closeOrder` 确保真正关阀与结算
+
+应用内简版见 [APP_CHANGELOG](docs/APP_CHANGELOG.md)
+
 ## v3.2.1
 
 - 新增 iOS 18+ 控制中心开关（`LinYuWaterControl`），使用 SF Symbols Template v.3.0 水滴图标与 Android 保持一致的状态和文案，支持自动代扣与原订单校验

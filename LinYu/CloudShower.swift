@@ -169,6 +169,13 @@ enum CloudShower {
         }
     }
 
+    static func isAlreadyClosedCloseOrderMessage(_ message: String?) -> Bool {
+        let text = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        return ["已结束", "已关闭", "不存在", "已完成", "未在使用", "无订单", "已结算"]
+            .contains { text.contains($0) }
+    }
+
     static func close(snCode: String, orderNo: String, project: ProjectAuthContext? = nil,
                       confirmationPause: @escaping @Sendable () async throws -> Void = {
                           try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -177,12 +184,26 @@ enum CloudShower {
         guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
         guard !snCode.isEmpty else { return .failed("设备信息不完整") }
 
-        // 只对同一设备当前仍归本账户的原订单发送关阀。已有本地号也不能跳过核对。
+        // 只有在明确被替换/他人占用、或手里没有原订单号时，才跳过 closeOrder。
+        // 若服务端 queryUsing 只是在线态过期返回空闲而本地持有原订单号（#24），仍按原订单号下发一次 closeOrder。
         let initial = await orderPresence(snCode: snCode, orderNo: orderNo, project: project)
         guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
-        if let ended = initial.ended { return ended }
-        guard case let .original(no) = initial else { return .unconfirmed("当前订单未确认，请稍后重试") }
-        if orderNo.isEmpty { ActiveOrderStore.updateOrderNo(snCode: snCode, orderNo: no) }
+        let no: String
+        let preCheckWasIdle: Bool
+        switch initial {
+        case .differentOrder(let owner):
+            return .replaced(ownedByCurrentAccount: owner)
+        case .idle:
+            guard !orderNo.isEmpty else { return .closed }
+            no = orderNo
+            preCheckWasIdle = true
+        case .original(let activeNo):
+            no = activeNo
+            preCheckWasIdle = false
+            if orderNo.isEmpty { ActiveOrderStore.updateOrderNo(snCode: snCode, orderNo: no) }
+        case .unknown:
+            return .unconfirmed("当前订单未确认，请稍后重试")
+        }
 
         let resp: APIResponse<EmptyData>
         guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
@@ -195,6 +216,9 @@ enum CloudShower {
             )
             resp = try ApiClient.decodeShell(EmptyData.self, from: data, path: "closeOrder")
         } catch {
+            if preCheckWasIdle {
+                return .unconfirmed("关闭结果未确认，设备可能仍在出水")
+            }
             // 请求本身失败 → 没有任何证据。再问一次服务端还开着没有
             guard SessionWork.isCurrent(generation) else { return .unconfirmed("登录状态已变化") }
             let status = await orderPresence(snCode: snCode, orderNo: no, project: project)
@@ -204,6 +228,9 @@ enum CloudShower {
         }
 
         if !resp.success, resp.errorCode != 307, resp.displayMessage?.contains("已在") != true {
+            if preCheckWasIdle && Self.isAlreadyClosedCloseOrderMessage(resp.displayMessage) {
+                return .closed
+            }
             return .failed(resp.displayMessage ?? "关闭失败，请重试")
         }
 
