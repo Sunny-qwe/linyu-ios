@@ -289,6 +289,50 @@ enum SettlementEngine {
     /// 厘 → 元。`/order/consumeOrder/result/query` 的单位是**厘**（1 元 = 1000 厘），
     /// 而账单列表里同名字段是**元**。忘了换算不是报错，而是静默错 1000 倍。
     private static func toYuan(_ raw: Double) -> Double { raw / 1000.0 }
+
+    /// 判断 `/order/consumeOrder/result/query` 是否仍处于「未结算且预扣全额未退」态（Issue #24）。
+    static func isUnsettledPreDeductResponse(_ raw: String) -> Bool {
+        guard let jsonData = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              (root["success"] as? Bool) == true,
+              let data = root["data"] as? [String: Any] else { return false }
+
+        func num(_ key: String) -> Double? {
+            if let v = data[key] as? Double, v.isFinite { return v }
+            if let v = data[key] as? Int { return Double(v) }
+            if let s = data[key] as? String, let v = Double(s), v.isFinite { return v }
+            return nil
+        }
+
+        guard let consume = num("consumeMoney"),
+              let preDeduct = num("preDeductMoney"),
+              let preAfter = num("preDeductMoneyAfter") else { return false }
+        return consume == 0.0 && preDeduct > 0.0 && preAfter == preDeduct
+    }
+
+    @MainActor static func isOrderStillUnsettledPreDeduct(
+        orderNo: String,
+        snCode: String,
+        project: ProjectAuthContext
+    ) async -> Bool {
+        guard !orderNo.isEmpty else { return false }
+        let generation = SessionWork.generation ?? Session.shared.requestGeneration
+        guard project.generation == generation, SessionWork.isCurrent(generation) else { return false }
+        do {
+            let data = try await ApiClient.post(
+                "/order/consumeOrder/result/query",
+                form: ["snCode": snCode, "orderNo": orderNo],
+                project: project,
+                tag: "consumeResult"
+            )
+            guard SessionWork.isCurrent(generation) else { return false }
+            return isUnsettledPreDeductResponse(String(data: data, encoding: .utf8) ?? "")
+        } catch is CancellationError {
+            return false
+        } catch {
+            return true
+        }
+    }
 }
 
 /// 三态探询结果

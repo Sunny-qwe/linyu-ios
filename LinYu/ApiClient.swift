@@ -39,6 +39,14 @@ struct ApiClient {
         "module_list,advertise_type,question_list,service_phone_list," +
         "banner_list_app,activity_list_app,aliCard_popup_config"
 
+    /// 服务端自 2026-12 起拦截旧版蓝牙接口的 `android` 平台参数，仅放行 iOS 高版本；
+    /// 签名字段不含 `phoneSystem` / `version`，故仅针对蓝牙三接口覆写。
+    private static let bleCompatPaths: Set<String> = [
+        "/order/downRate/bluetooth/rateOrder",
+        "/order/upload/bluetooth/data",
+        "/order/upload/bluetooth/fail",
+    ]
+
     static var session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
@@ -108,6 +116,10 @@ struct ApiClient {
         var fields = form
         if withAuth {
             for (k, v) in try authFields(project: project, generation: generation) { fields[k] = v }
+            if Self.bleCompatPaths.contains(path) {
+                fields["phoneSystem"] = "ios"
+                fields["version"] = "6.5.34"
+            }
         } else if project != nil {
             throw ApiError.notLoggedIn
         }

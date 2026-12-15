@@ -244,6 +244,26 @@ final class MockProtocol: URLProtocol {
         }
         let didCancel = await cancelled.value
         check(didCancel && MockProtocol.requests == before, "取消任务不发起网络请求")
+        for blePath in [
+            "/order/downRate/bluetooth/rateOrder",
+            "/order/upload/bluetooth/data",
+            "/order/upload/bluetooth/fail",
+        ] {
+            _ = try? await ApiClient.post(
+                blePath,
+                form: ["snCode": "A", "phoneSystem": "android", "version": "6.5.28"]
+            )
+            let bleFields = MockProtocol.lastForm.split(separator: "&")
+            check(bleFields.contains("phoneSystem=ios") && bleFields.contains("version=6.5.34"),
+                  "\(blePath) 覆写蓝牙兼容参数 phoneSystem=ios 与 version=6.5.34")
+        }
+        _ = try? await ApiClient.post(
+            "/order/tcpDevice/downRate/rateOrder",
+            form: ["snCode": "A", "phoneSystem": "android", "version": "6.5.28"]
+        )
+        let cloudFields = MockProtocol.lastForm.split(separator: "&")
+        check(cloudFields.contains("phoneSystem=android") && cloudFields.contains("version=6.5.28"),
+              "非蓝牙云端接口保持原有 phoneSystem=android 与 version=6.5.28")
         if failures > 0 { fatalError("网络回归失败 \(failures)") }
     }
 }

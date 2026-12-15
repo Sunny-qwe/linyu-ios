@@ -1728,6 +1728,15 @@ final class ShowerFlow: ObservableObject {
             guard !controlGate.isBusy, activeOrder?.snCode == order.snCode,
                   deviceRevisions[order.snCode, default: 0] == revision else { return }
             if let ended = status.ended {
+                if ended.replacingOrderOwner == nil && !expected.isEmpty,
+                   await SettlementEngine.isOrderStillUnsettledPreDeduct(orderNo: expected, snCode: order.snCode, project: project) {
+                    guard workScope.isCurrent, !controlGate.isBusy, activeOrder?.snCode == order.snCode,
+                          deviceRevisions[order.snCode, default: 0] == revision else { return }
+                    AppLog.shared.w("回前台对齐：\(order.snCode) 查询空闲但订单仍处于未结算预扣态，暂不判自动关闭")
+                    return
+                }
+                guard workScope.isCurrent, !controlGate.isBusy, activeOrder?.snCode == order.snCode,
+                      deviceRevisions[order.snCode, default: 0] == revision else { return }
                 AppLog.shared.i("回前台对齐：原订单已结束，退出使用页")
                 let elapsed = order.elapsedSeconds
                 var endedOrder = order
@@ -2074,7 +2083,13 @@ final class ShowerFlow: ObservableObject {
                   workScope.isCurrent else { continue }
 
             let status = await CloudShower.orderPresence(snCode: snCode, orderNo: watched.orderNo, project: project)
-            guard let ended = status.ended, !controlGate.isBusy, workScope.isCurrent,
+            guard let ended = status.ended else { continue }
+            if ended.replacingOrderOwner == nil && !watched.orderNo.isEmpty,
+               await SettlementEngine.isOrderStillUnsettledPreDeduct(orderNo: watched.orderNo, snCode: snCode, project: project) {
+                AppLog.shared.w("订单监控：\(snCode) 查询空闲但订单仍处于未结算预扣态，暂不判自动关闭")
+                continue
+            }
+            guard !controlGate.isBusy, workScope.isCurrent,
                   watchTokens[snCode] == token, ActiveOrderStore.find(snCode) == watched,
                   Prefs.startedAt(snCode) == watchedStart else { continue }
             await finishExternally(snCode, project: project, replacingOrderOwner: ended.replacingOrderOwner)
