@@ -71,7 +71,7 @@ import WidgetKit
     }
     func sync(store: AppDataStore, flow: ShowerFlow, scanner: BLEScanner, force: Bool = false) {
         guard store.sessionIsCurrent else { return }
-        let previous = lastSnapshot ?? WidgetSharedStore.read()
+        let previous = lastSnapshot ?? liveActivitySnapshot ?? WidgetSharedStore.read()
         var next = WidgetSnapshot()
         let nearbyEnabled = InstalledPlugins.isInstalled(InstalledPlugins.nearbyID)
         next.nearbyDisabled = nearbyEnabled ? nil : true

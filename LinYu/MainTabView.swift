@@ -399,7 +399,6 @@ struct MainTabView: View {
         userPresentation.dialog = nil
         if action == .shower {
             if flow.activeOrder != nil {
-                showerMinimized = false
                 flow.setUsePageVisible(true, reason: "实时活动进入使用页")
             } else {
                 showerMinimized = true

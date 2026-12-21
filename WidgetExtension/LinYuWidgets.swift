@@ -387,7 +387,7 @@ struct LinYuWaterControl: ControlWidget {
 }
 
 #if canImport(ActivityKit) && os(iOS)
-@available(iOS 16.2, *)
+@available(iOS 17.0, *)
 struct LinYuWaterLiveActivity: Widget {
     private let accentBlue = Color(red: 0.376, green: 0.647, blue: 0.98)
     private let cardBackground = Color(red: 15/255, green: 23/255, blue: 32/255)
@@ -539,7 +539,7 @@ struct LinYuWaterLiveActivity: Widget {
             LinYuWaterControl()
         }
         #if canImport(ActivityKit) && os(iOS)
-        if #available(iOS 16.2, *) {
+        if #available(iOS 17.0, *) {
             LinYuWaterLiveActivity()
         }
         #endif

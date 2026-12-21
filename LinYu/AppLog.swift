@@ -127,7 +127,7 @@ final class AppLog: ObservableObject {
             try? handle.seek(toOffset: 0)
             try? handle.write(contentsOf: trimmed)
         }
-        try? handle.seekToEnd()
+        _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
     }
 

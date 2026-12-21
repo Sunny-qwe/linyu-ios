@@ -4,7 +4,7 @@ import UIKit
 import ActivityKit
 #endif
 
-/// 管理 iOS 16.2+ 实时活动与灵动岛生命周期（仅主程序调用，不进入扩展目标）。
+/// 管理 iOS 17.0+ 实时活动与灵动岛生命周期（仅主程序调用，不进入扩展目标）。
 /// 使用 `pushType: nil` 纯本地更新，兼容自签安装环境，无需 APNs 推送证书。
 @MainActor
 final class WaterLiveActivityManager {
@@ -19,7 +19,7 @@ final class WaterLiveActivityManager {
 
     func sync(snapshot: WidgetSnapshot, force: Bool = false) {
         #if canImport(ActivityKit) && os(iOS)
-        guard #available(iOS 16.2, *) else { return }
+        guard #available(iOS 17.0, *) else { return }
         let desired = WaterLiveActivityPolicy.resolve(snapshot)
         if !force && hasAppliedOnce && desired == lastAppliedPlan && pending == nil {
             return
@@ -42,7 +42,7 @@ final class WaterLiveActivityManager {
     }
 
     #if canImport(ActivityKit) && os(iOS)
-    @available(iOS 16.2, *)
+    @available(iOS 17.0, *)
     private func apply(_ plan: WaterLiveActivityPlan?, force: Bool) async {
         let existing = Activity<WaterLiveActivityAttributes>.activities
 
