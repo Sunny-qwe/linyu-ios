@@ -29,4 +29,22 @@ enum LogRedactor {
                 $0.range(of: legacyPayload, options: .regularExpression) == nil
         }.suffix(limit).map { mask(String($0)) }
     }
+
+    /// 已有文件按尾部字节切片后，跳过开头可能被截断的半行/半个 UTF-8 字符。
+    static func alignTailAfterNewline(_ tail: Data) -> Data {
+        if let newline = tail.firstIndex(of: 0x0A) {
+            let next = tail.index(after: newline)
+            if next < tail.endIndex {
+                return Data(tail[next...])
+            }
+        }
+        return tail
+    }
+
+    /// 对照 Android `AppLogger.truncateKeepTail`：超限时保留尾部字节并按换行边界对齐，
+    /// 避免截断 UTF-8 多字节字符或把日志整份清空。
+    static func trimToTailBytes(_ data: Data, keepBytes: Int) -> Data {
+        guard keepBytes > 0, data.count > keepBytes else { return data }
+        return alignTailAfterNewline(Data(data.suffix(keepBytes)))
+    }
 }

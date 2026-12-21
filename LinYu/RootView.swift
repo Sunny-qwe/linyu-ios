@@ -48,5 +48,10 @@ struct RootView: View {
         .preferredColorScheme(isDark ? .dark : .light)
         .scrollIndicators(.hidden)
         .tint(colors.accent)
+        .task(id: session.isLoggedIn) {
+            if !session.isLoggedIn {
+                WaterLiveActivityManager.shared.endAll()
+            }
+        }
     }
 }

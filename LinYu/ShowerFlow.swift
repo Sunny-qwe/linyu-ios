@@ -42,6 +42,7 @@ struct ActiveOrder {
 /// 只有 `.serverRejected` 才可能和「欠费」有关，才该引导用户去补扣。
 enum ShowerErrorKind {
     case serverRejected
+    case unconfirmed
     case other
 }
 
@@ -537,6 +538,11 @@ final class ShowerFlow: ObservableObject {
                 errorKind = .other
                 errorMessage = msg
             }
+
+        case let .unconfirmed(msg):
+            mqtt.disconnect()
+            errorKind = .unconfirmed
+            errorMessage = msg
         }
     }
 
@@ -840,7 +846,7 @@ final class ShowerFlow: ObservableObject {
                     guard workScope.isCurrent else { return }
                     guard closed.waterStopped else {
                         ble.disconnect()
-                        errorMessage = "未能结束当前用水，请靠近设备重试"
+                        errorMessage = "未能关阀，请靠近设备后重试"
                         return
                     }
                     openingText = "正在确认设备关阀状态…"
@@ -874,13 +880,13 @@ final class ShowerFlow: ObservableObject {
                     uploadedPendingRecord = true
                     guard settled.recordCleared else {
                         ble.disconnect()
-                        errorMessage = "已关闭阀门并上传记录，但设备清理未确认，请靠近后重试"
+                        errorMessage = "已关阀并上传，设备清理未确认，请靠近重试"
                         return
                     }
                     openingText = "正在重新连接设备…"
                     guard let afterSettle = await reconnectAndQuery(waitForValveClose: false) else {
                         ble.disconnect()
-                        errorMessage = "已结束当前用水并结清记录，但重新连接失败，请再次点击开始"
+                        errorMessage = "已结束上笔用水，重连失败，请重新开始"
                         return
                     }
                     st = afterSettle
@@ -889,8 +895,8 @@ final class ShowerFlow: ObservableObject {
                 guard st.isIdle else {
                     ble.disconnect()
                     errorMessage = st.state == 1
-                        ? "已发送关阀指令，但阀门仍在开启状态（可能处于设备保护期），请稍后重试"
-                        : "已发送关阀指令，但设备尚未回到空闲（状态码 \(st.state)），请稍后重试"
+                        ? "阀门仍未关闭，请稍后重试"
+                        : "关阀后设备未空闲（状态码 \(st.state)），请重试"
                     return
                 }
                 if let candidate {
@@ -1006,7 +1012,8 @@ final class ShowerFlow: ObservableObject {
         openingText = "正在写入费率并开阀…"
         guard await ble.writeRate(downBytes) else {
             ble.disconnect()
-            errorMessage = "开启结果未确认，请检查是否出水，勿重复开启"
+            errorKind = .unconfirmed
+            errorMessage = "开启结果未确认，请检查是否出水"
             return
         }
 
@@ -1997,13 +2004,26 @@ final class ShowerFlow: ObservableObject {
               workScope.isCurrent,
               let record = ActiveOrderStore.find(target.snCode),
               target.matches(accountKey: AppNotifications.accountKey, record: record,
-                             startedAt: Prefs.startedAt(target.snCode)),
-              target.matchesServerOrder(record: record, orderNo: response.ownedOrderNo(snCode: target.snCode),
-                                        isOwner: response.data?.isOwner) else {
+                             startedAt: Prefs.startedAt(target.snCode)) else {
             toast = "无法确认原订单，请在首页检查"
             return false
         }
-        return true
+        if target.matchesServerOrder(record: record, orderNo: response.ownedOrderNo(snCode: target.snCode),
+                                     isOwner: response.data?.isOwner) {
+            return true
+        }
+        let expectedOrderNo = target.orderNo.isEmpty ? record.orderNo : target.orderNo
+        if response.deviceInUse == false, !expectedOrderNo.isEmpty,
+           await SettlementEngine.probeUnsettledPreDeduct(orderNo: expectedOrderNo, snCode: target.snCode, project: project) == .unsettled,
+           workScope.isCurrent,
+           let latest = ActiveOrderStore.find(target.snCode),
+           target.matches(accountKey: AppNotifications.accountKey, record: latest,
+                          startedAt: Prefs.startedAt(target.snCode)) {
+            AppLog.shared.w("通知核对：\(target.snCode) 查询空闲但原订单仍处于未结算预扣态，继续放行关阀")
+            return true
+        }
+        toast = "无法确认原订单，请在首页检查"
+        return false
     }
 
     // MARK: - 订单监控（对照 Android ShowerWatchService.watch）

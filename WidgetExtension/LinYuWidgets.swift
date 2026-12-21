@@ -2,6 +2,9 @@ import SwiftUI
 import WidgetKit
 import AppIntents
 import os
+#if canImport(ActivityKit) && os(iOS)
+import ActivityKit
+#endif
 #if !LINYU_WIDGET_EXTENSION
 import UIKit
 #endif
@@ -383,6 +386,150 @@ struct LinYuWaterControl: ControlWidget {
     }
 }
 
+#if canImport(ActivityKit) && os(iOS)
+@available(iOS 17.0, *)
+struct LinYuWaterLiveActivity: Widget {
+    private let accentBlue = Color(red: 0.376, green: 0.647, blue: 0.98)
+    private let cardBackground = Color(red: 15/255, green: 23/255, blue: 32/255)
+    private let stopRed = Color(red: 239/255, green: 68/255, blue: 68/255)
+
+    private func startDate(_ state: WaterLiveActivityState) -> Date {
+        Date(timeIntervalSince1970: max(0, Double(state.startedAtMs) / 1000))
+    }
+
+    private func titleText(_ state: WaterLiveActivityState) -> String {
+        state.runningCount >= 2 ? "多台用水中（\(state.runningCount)台）" : state.deviceName
+    }
+
+    private func subtitleText(_ state: WaterLiveActivityState) -> String {
+        if state.isStopping { return "正在关闭…" }
+        if state.runningCount >= 2 { return "轻点打开查看" }
+        return state.preDeduct > 0 ? "预扣 · \(MoneyFormat.withSymbol(state.preDeduct))" : "使用中"
+    }
+
+    @ViewBuilder
+    private func stopPill(_ url: URL) -> some View {
+        Link(destination: url) {
+            Text("结束用水")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(stopRed.opacity(0.28), in: Capsule())
+                .overlay(Capsule().strokeBorder(stopRed.opacity(0.55), lineWidth: 1))
+        }
+    }
+
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: WaterLiveActivityAttributes.self) { context in
+            let state = context.state
+            let homeURL = URL(string: state.homeURLString)
+            HStack(spacing: 12) {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(accentBlue)
+                    .frame(width: 38, height: 38)
+                    .background(accentBlue.opacity(0.16), in: Circle())
+                    .overlay(Circle().strokeBorder(accentBlue.opacity(0.32), lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(titleText(state))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                    Text(subtitleText(state))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                }
+                .layoutPriority(1)
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(startDate(state), style: .timer)
+                        .font(.system(size: 20, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 86, alignment: .trailing)
+                    if let stopStr = state.stopURLString, let stopURL = URL(string: stopStr) {
+                        stopPill(stopURL)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .activityBackgroundTint(cardBackground)
+            .activitySystemActionForegroundColor(.white)
+            .widgetURL(homeURL)
+        } dynamicIsland: { context in
+            let state = context.state
+            let homeURL = URL(string: state.homeURLString)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(accentBlue)
+                        Text(titleText(state))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(startDate(state), style: .timer)
+                        .font(.system(size: 18, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(accentBlue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 76, alignment: .trailing)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack(spacing: 8) {
+                        Text(subtitleText(state))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let stopStr = state.stopURLString, let stopURL = URL(string: stopStr) {
+                            stopPill(stopURL)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            } compactLeading: {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(accentBlue)
+            } compactTrailing: {
+                Text(startDate(state), style: .timer)
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(accentBlue)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 44, alignment: .trailing)
+            } minimal: {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accentBlue)
+            }
+            .widgetURL(homeURL)
+            .keylineTint(accentBlue)
+        }
+    }
+}
+#endif
+
 #if LINYU_WIDGET_EXTENSION
 @main struct LinYuWidgets: WidgetBundle {
     var body: some Widget {
@@ -391,6 +538,11 @@ struct LinYuWaterControl: ControlWidget {
         if #available(iOS 18.0, *) {
             LinYuWaterControl()
         }
+        #if canImport(ActivityKit) && os(iOS)
+        if #available(iOS 17.0, *) {
+            LinYuWaterLiveActivity()
+        }
+        #endif
     }
 }
 #endif

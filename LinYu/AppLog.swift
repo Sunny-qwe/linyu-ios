@@ -114,13 +114,20 @@ final class AppLog: ObservableObject {
             try? data.write(to: fileURL)
             return
         }
-        guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
+        guard let handle = try? FileHandle(forUpdating: fileURL) else { return }
         defer { try? handle.close() }
-        // 超过上限时截断前一半，保留最近的
+        // 超过上限时保留后半部分并按换行边界对齐，避免整文件清空丢失排障现场
         if let size = try? handle.seekToEnd(), size > UInt64(maxFileSize) {
+            let keepBytes = max(1024, maxFileSize / 2)
+            let startOffset = size > UInt64(keepBytes) ? size - UInt64(keepBytes) : 0
+            try? handle.seek(toOffset: startOffset)
+            let tail = (try? handle.readToEnd()) ?? Data()
+            let trimmed = startOffset > 0 ? LogRedactor.alignTailAfterNewline(tail) : tail
             try? handle.truncate(atOffset: 0)
+            try? handle.seek(toOffset: 0)
+            try? handle.write(contentsOf: trimmed)
         }
-        try? handle.seekToEnd()
+        _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
     }
 

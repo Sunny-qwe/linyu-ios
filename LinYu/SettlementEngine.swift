@@ -310,14 +310,22 @@ enum SettlementEngine {
         return consume == 0.0 && preDeduct > 0.0 && preAfter == preDeduct
     }
 
-    @MainActor static func isOrderStillUnsettledPreDeduct(
+    enum UnsettledPreDeductState: Sendable {
+        case unsettled
+        case settledOrOther
+        case networkError
+        case staleSession
+    }
+
+    @MainActor static func probeUnsettledPreDeduct(
         orderNo: String,
         snCode: String,
-        project: ProjectAuthContext
-    ) async -> Bool {
-        guard !orderNo.isEmpty else { return false }
+        project: ProjectAuthContext?
+    ) async -> UnsettledPreDeductState {
+        guard !orderNo.isEmpty else { return .settledOrOther }
         let generation = SessionWork.generation ?? Session.shared.requestGeneration
-        guard project.generation == generation, SessionWork.isCurrent(generation) else { return false }
+        if let project, project.generation != generation { return .staleSession }
+        guard SessionWork.isCurrent(generation) else { return .staleSession }
         do {
             let data = try await ApiClient.post(
                 "/order/consumeOrder/result/query",
@@ -325,13 +333,22 @@ enum SettlementEngine {
                 project: project,
                 tag: "consumeResult"
             )
-            guard SessionWork.isCurrent(generation) else { return false }
+            guard SessionWork.isCurrent(generation) else { return .staleSession }
             return isUnsettledPreDeductResponse(String(data: data, encoding: .utf8) ?? "")
+                ? .unsettled : .settledOrOther
         } catch is CancellationError {
-            return false
+            return .staleSession
         } catch {
-            return true
+            return .networkError
         }
+    }
+
+    @MainActor static func isOrderStillUnsettledPreDeduct(
+        orderNo: String,
+        snCode: String,
+        project: ProjectAuthContext
+    ) async -> Bool {
+        await probeUnsettledPreDeduct(orderNo: orderNo, snCode: snCode, project: project) != .settledOrOther
     }
 }
 

@@ -78,5 +78,19 @@ enum ParityFinishRegression {
             "[10-26 10:00:00.001] [I] HTTP 200 GET /account/info (1ms)",
             "[10:00:00.003] [W] 网络暂不可用",
         ], "运行日志导出省略旧请求正文、截断的 JSON 与历史结算原始响应")
+        let smallLog = Data("第一行\n第二行\n".utf8)
+        check(LogRedactor.trimToTailBytes(smallLog, keepBytes: smallLog.count) == smallLog,
+              "未超限日志原样保留")
+        let longLog = Data((1...40).map { "第\($0)行：中文日志测试 ABC\n" }.joined().utf8)
+        let trimmed = LogRedactor.trimToTailBytes(longLog, keepBytes: 120)
+        let trimmedText = String(data: trimmed, encoding: .utf8)
+        check(trimmedText != nil && trimmed.count > 0 && trimmed.count <= 120 && trimmedText?.hasPrefix("第") == true &&
+              trimmedText?.contains("第40行：中文日志测试 ABC") == true,
+              "超限日志按换行边界保留尾部且 UTF-8 完整")
+        let aligned = LogRedactor.alignTailAfterNewline(Data(longLog.suffix(120)))
+        check(aligned == trimmed, "文件尾部切片直接调用 alignTailAfterNewline 跳过残行")
+        let singleLine = Data("无换行单行数据".utf8)
+        check(LogRedactor.alignTailAfterNewline(singleLine) == singleLine,
+              "无换行符时不清空日志")
     }
 }
