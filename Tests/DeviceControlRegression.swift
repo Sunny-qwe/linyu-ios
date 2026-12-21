@@ -355,6 +355,8 @@ enum DeviceControlRegression {
         ApiClient.postResponses.removeValue(forKey: resultPath)
 
         // Issue #24 边缘路径：恢复时 queryUsing 提前回空闲，再核对 consumeOrder/result/query
+        let currentProject = ProjectAuthContext(projectId: "89", accountId: "12", owner: "1:88:11",
+                                                generation: Session.shared.requestGeneration)
         let consumePath = "/order/consumeOrder/result/query"
         ActiveOrderStore.upsert(ActiveOrderRecord(snCode: "A", orderNo: "order-a", deviceName: "A",
                                                   deviceMac: "A", deviceEmoji: "🚿", preDeduct: 5))
@@ -362,7 +364,7 @@ enum DeviceControlRegression {
         ApiClient.postResponses[usingPath] = idle
         ApiClient.postResponses[consumePath] = stalePreDeduct
         if case let .resumed(orderNo, _) = await CloudShower.open(
-            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: currentProject
         ) {
             check(orderNo == "order-a" && ActiveOrderStore.find("A") != nil,
                   "恢复时 queryUsing 提前空闲但仍未结算预扣，继续恢复且不删本地记录")
@@ -379,7 +381,7 @@ enum DeviceControlRegression {
             }
         }
         if case .failed = await CloudShower.open(
-            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: currentProject
         ) {
             check(ActiveOrderStore.find("A") != nil,
                   "恢复核对结算接口网络失败时保留本地活跃订单")
@@ -387,15 +389,27 @@ enum DeviceControlRegression {
         ApiClient.failPost = false
         ApiClient.onPost = nil
 
+        // 过期会话的 ProjectAuthContext 绝不能将核对结果当作已结算并删除本地活跃订单
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[consumePath] = stalePreDeduct
+        if case .failed = await CloudShower.open(
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+        ) {
+            check(ActiveOrderStore.find("A") != nil,
+                  "会话代次过期的恢复核对不误删本地活跃订单")
+        } else { check(false, "会话过期时恢复核对不应返回已恢复") }
+
         ApiClient.postPaths = []
         ApiClient.postResponses[usingPath] = idle
         ApiClient.postResponses[consumePath] = realSettled
         if case .failed = await CloudShower.open(
-            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: currentProject
         ) {
             check(ActiveOrderStore.find("A") == nil,
                   "恢复核对确认已结算后清理本地活跃订单")
         } else { check(false, "已结算订单恢复时应提示结束并清理") }
+        ActiveOrderStore.remove("A")
         ApiClient.postResponses.removeValue(forKey: usingPath)
         ApiClient.postResponses.removeValue(forKey: consumePath)
     }

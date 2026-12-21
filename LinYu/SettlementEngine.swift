@@ -314,6 +314,7 @@ enum SettlementEngine {
         case unsettled
         case settledOrOther
         case networkError
+        case staleSession
     }
 
     @MainActor static func probeUnsettledPreDeduct(
@@ -323,8 +324,8 @@ enum SettlementEngine {
     ) async -> UnsettledPreDeductState {
         guard !orderNo.isEmpty else { return .settledOrOther }
         let generation = SessionWork.generation ?? Session.shared.requestGeneration
-        if let project, project.generation != generation { return .settledOrOther }
-        guard SessionWork.isCurrent(generation) else { return .settledOrOther }
+        if let project, project.generation != generation { return .staleSession }
+        guard SessionWork.isCurrent(generation) else { return .staleSession }
         do {
             let data = try await ApiClient.post(
                 "/order/consumeOrder/result/query",
@@ -332,11 +333,11 @@ enum SettlementEngine {
                 project: project,
                 tag: "consumeResult"
             )
-            guard SessionWork.isCurrent(generation) else { return .settledOrOther }
+            guard SessionWork.isCurrent(generation) else { return .staleSession }
             return isUnsettledPreDeductResponse(String(data: data, encoding: .utf8) ?? "")
                 ? .unsettled : .settledOrOther
         } catch is CancellationError {
-            return .settledOrOther
+            return .staleSession
         } catch {
             return .networkError
         }

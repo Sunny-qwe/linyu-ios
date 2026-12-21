@@ -83,7 +83,10 @@ enum CloudShower {
                     return .resumed(orderNo: expectedOrderNo, preDeduct: nil)
                 case .networkError:
                     return .failed("网络异常，暂时无法确认原订单状态")
+                case .staleSession:
+                    return .failed("登录状态已变化")
                 case .settledOrOther:
+                    guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
                     break
                 }
             }
