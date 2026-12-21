@@ -17,6 +17,7 @@ import WidgetKit
     private var needsReload = false
     private var reloadTask: Task<Void, Never>?
     private var lastSnapshot: WidgetSnapshot?
+    private var liveActivitySnapshot: WidgetSnapshot?
     private var loggedSharedStoreUnavailable = false
     private var consumed: Set<String> = []
     private var delivery = WidgetDeliveryPolicy()
@@ -42,7 +43,8 @@ import WidgetKit
             return
         }
         // 在接到点击时保留身份；回前台刷新台账不能把已受理动作变成“旧按钮”。
-        acceptedSnapshot = WidgetSharedStore.read()
+        let disk = WidgetSharedStore.read()
+        acceptedSnapshot = disk.owner.isEmpty ? (liveActivitySnapshot ?? lastSnapshot ?? disk) : disk
         command = request
     }
     func enteredBackground() { delivery.enteredBackground() }
@@ -56,6 +58,7 @@ import WidgetKit
         consumed.removeAll()
         delivery = WidgetDeliveryPolicy()
         lastSnapshot = nil
+        liveActivitySnapshot = nil
         needsReload = false
         reloadTask?.cancel()
         reloadTask = nil
@@ -63,6 +66,7 @@ import WidgetKit
         var empty = WidgetSnapshot()
         if !InstalledPlugins.isInstalled(InstalledPlugins.nearbyID) { empty.nearbyDisabled = true }
         WidgetSharedStore.write(empty)
+        WaterLiveActivityManager.shared.endAll()
         reloadSystemSurfaces()
     }
     func sync(store: AppDataStore, flow: ShowerFlow, scanner: BLEScanner, force: Bool = false) {
@@ -185,6 +189,9 @@ import WidgetKit
         let identityChanged = previous.controlIdentity != next.controlIdentity
         // 登录会话级身份；别的设备变化/普通刷新不能作废上次设备按钮。
         next.token = previous.owner == next.owner ? previous.token : UUID().uuidString
+        liveActivitySnapshot = next
+        // 同步实时活动与灵动岛（内部自行去重并在后台跳过新建）
+        WaterLiveActivityManager.shared.sync(snapshot: next, force: force || identityChanged)
         // 不为每秒计时生成新快照，WidgetKit 使用开始时间自行渲染时间文本。
         next.date = previous.date
         if next != previous {

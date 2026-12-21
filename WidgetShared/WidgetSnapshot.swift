@@ -111,11 +111,11 @@ enum WidgetDisplayPolicy {
     }
 }
 
-enum WidgetCommandKind: String, Codable { case start, stop, refresh, home, bills, nearby, device, billDetail, refreshNearby }
+enum WidgetCommandKind: String, Codable { case start, stop, refresh, home, bills, nearby, device, billDetail, refreshNearby, shower }
 extension WidgetCommandKind {
     var isNavigation: Bool {
         switch self {
-        case .home, .bills, .nearby, .device, .billDetail: return true
+        case .home, .bills, .nearby, .device, .billDetail, .shower: return true
         default: return false
         }
     }

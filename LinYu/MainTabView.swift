@@ -397,6 +397,16 @@ struct MainTabView: View {
         showPluginManagement = false
         userPresentation.page = nil
         userPresentation.dialog = nil
+        if action == .shower {
+            if flow.activeOrder != nil {
+                showerMinimized = false
+                flow.setUsePageVisible(true, reason: "实时活动进入使用页")
+            } else {
+                showerMinimized = true
+                tab = 0
+            }
+            return true
+        }
         showerMinimized = true
         tab = action == .bills || action == .billDetail ? 1 : 0
         let opensNearby = action == .nearby && hasPlugin(InstalledPlugins.nearbyID)
@@ -530,7 +540,7 @@ struct MainTabView: View {
             if flow.forceReplaceConfirmDevice != nil {
                 ConfirmDialogView(
                     title: "结束当前用水并重新开启？",
-                    message: "检测到该蓝牙设备当前非空闲（可能有人正在用水，或上一笔记录尚未释放）。继续将通过蓝牙关闭阀门、结清设备记录后开始你的计费；若现场有人正在用水，对方出水会被立即中断。请确认现场无人使用后再继续。",
+                    message: "将强制关阀并清理上笔记录后开始计费",
                     confirmTitle: "结束并开始",
                     destructive: true,
                     onConfirm: {

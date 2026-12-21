@@ -210,6 +210,63 @@ import Foundation
         let ccMultiRun = WidgetControlPolicy.resolve(ccSnapshot)
         check(ccMultiRun.isOn && ccMultiRun.title == "多台用水中" && ccMultiRun.subtitle == "点按查看" && ccMultiRun.action == .home,
               "控制中心多台同时用水时不猜测关闭目标")
+
+        var laSnapshot = WidgetSnapshot()
+        check(WaterLiveActivityPolicy.resolve(laSnapshot) == nil,
+              "实时活动未登录时不启动")
+        laSnapshot.owner = "school:account"
+        laSnapshot.devices = [
+            WidgetDevice(id: "A", name: "龙川北苑 3号楼南 320房", detail: "热水器", emoji: "🚿", running: false)
+        ]
+        check(WaterLiveActivityPolicy.resolve(laSnapshot) == nil,
+              "实时活动空闲时不启动")
+        laSnapshot.devices[0].running = true
+        laSnapshot.devices[0].orderNo = "ordA"
+        laSnapshot.devices[0].preDeduct = 5
+        laSnapshot.devices[0].startedAt = 0
+        check(WaterLiveActivityPolicy.resolve(laSnapshot) == nil,
+              "实时活动缺少开阀时间戳时不启动")
+        laSnapshot.devices[0].startedAt = 1_700_000_000_000
+        if let laSingle = WaterLiveActivityPolicy.resolve(laSnapshot),
+           let stopStr = laSingle.state.stopURLString,
+           let stopURL = URL(string: stopStr),
+           let stopCmd = WidgetCommand(url: stopURL),
+           let homeURL = URL(string: laSingle.state.homeURLString),
+           let homeCmd = WidgetCommand(url: homeURL) {
+            check(laSingle.state.deviceName == "320房" &&
+                  laSingle.state.runningCount == 1 &&
+                  !laSingle.state.isStopping &&
+                  stopCmd.kind == .stop && stopCmd.matches(laSnapshot) &&
+                  homeCmd.kind == .shower && homeCmd.kind.isNavigation,
+                  "实时活动单台进行中显示短名并提供合法关阀与使用页链接")
+        } else {
+            check(false, "实时活动单台进行中应生成完整状态与关阀链接")
+        }
+        laSnapshot.busy = true
+        laSnapshot.message = "正在关闭…"
+        if let laStopping = WaterLiveActivityPolicy.resolve(laSnapshot) {
+            check(laStopping.state.isStopping && laStopping.state.stopURLString == nil,
+                  "实时活动关闭中隐藏结束用水按钮避免重复触发")
+        } else {
+            check(false, "实时活动关闭中仍应保留卡片直到订单真正结束")
+        }
+        laSnapshot.busy = false
+        laSnapshot.message = nil
+        laSnapshot.devices.append(
+            WidgetDevice(id: "B", name: "321房", detail: "热水器", emoji: "🚿", running: true, orderNo: "ordB", startedAt: 1_699_999_999_000)
+        )
+        if let laMulti = WaterLiveActivityPolicy.resolve(laSnapshot),
+           let multiHomeURL = URL(string: laMulti.state.homeURLString),
+           let multiHomeCmd = WidgetCommand(url: multiHomeURL) {
+            check(laMulti.state.runningCount == 2 &&
+                  laMulti.state.deviceName == "多台用水中" &&
+                  laMulti.state.startedAtMs == 1_699_999_999_000 &&
+                  laMulti.state.stopURLString == nil &&
+                  multiHomeCmd.kind == .home,
+                  "实时活动多台用水中取最早时间、回首页且不猜测关阀目标")
+        } else {
+            check(false, "实时活动多台用水中应生成汇总卡片")
+        }
         if failures > 0 { fatalError("\(failures) widget checks failed") }
     }
 }

@@ -27,17 +27,27 @@ enum CloudShower {
         /// 服务端**明确拒绝**（success=false 且不是 306）。
         /// 只有这一类才可能和「欠费」有关，上层据此决定弹窗里要不要给「立即补扣」。
         case rejected(String)
-        /// 本地/网络层面的失败（参数不全、请求发不出去、确认超时……）
+        /// 本地/网络层面的失败（参数不全、请求发不出去……）
         case failed(String)
+        /// 开阀请求已受理但轮询与兜底核对均未确认结果，提醒用户先检查是否出水
+        case unconfirmed(String)
     }
 
-    /// 开阀。`budgetMs` 是轮询确认的总预算（Android 也是 6 秒）。
-    static func open(snCode: String, budgetMs: Int = 6_000, allowNewOrder: Bool = true,
-                     expectedOrderNo: String? = nil, project: ProjectAuthContext? = nil) async -> OpenOutcome {
+    /// 开阀。`budgetMs` 是 `downRate` 成功后的确认轮询预算（默认 12 秒）。
+    static func open(
+        snCode: String,
+        budgetMs: Int = 12_000,
+        allowNewOrder: Bool = true,
+        expectedOrderNo: String? = nil,
+        project: ProjectAuthContext? = nil,
+        pollPause: @escaping @Sendable () async throws -> Void = {
+            try await Task.sleep(nanoseconds: 700_000_000)
+        },
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) async -> OpenOutcome {
         let generation = SessionWork.generation ?? Session.shared.requestGeneration
         guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
         guard !snCode.isEmpty else { return .failed("设备信息不完整") }
-        let deadline = Date().addingTimeInterval(Double(budgetMs) / 1000.0)
 
         // ① 设备上已有订单 → 直接恢复，不再下发
         do {
@@ -62,6 +72,20 @@ enum CloudShower {
             }
             guard using.deviceInUse == false else {
                 return .failed(using.displayMessage ?? "查询设备状态失败，请重试")
+            }
+            if !allowNewOrder, let expectedOrderNo, !expectedOrderNo.isEmpty {
+                switch await SettlementEngine.probeUnsettledPreDeduct(
+                    orderNo: expectedOrderNo, snCode: snCode, project: project
+                ) {
+                case .unsettled:
+                    guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+                    AppLog.shared.w("恢复核对：\(snCode) 查询空闲但原订单仍处于未结算预扣态，继续恢复")
+                    return .resumed(orderNo: expectedOrderNo, preDeduct: nil)
+                case .networkError:
+                    return .failed("网络异常，暂时无法确认原订单状态")
+                case .settledOrOther:
+                    break
+                }
             }
             ActiveOrderStore.confirmIdle(snCode)
         } catch {
@@ -100,20 +124,22 @@ enum CloudShower {
             return .rejected(rateResp.displayMessage ?? "开始失败")
         }
 
-        // ③ 轮询确认（9 次 × 700ms）
+        // ③ 轮询确认（从 downRate 成功返回后起算预算，避免服务端偶发慢响应吃光轮询窗口，Issue #28）
+        let deadline = clock().addingTimeInterval(Double(budgetMs) / 1000.0)
         var opened = false
         var autoDisCon = rateResp.data?.autoDisConTime ?? 0
         var confirmedOrderNo = rateResp.data?.orderNo ?? ""
         let consumeDate = rateResp.data?.consumeDate ?? ""
 
-        for i in 0 ..< 9 {
-            if i > 0 && Date() >= deadline {
+        for i in 0 ..< 12 {
+            if i > 0 && clock() >= deadline {
                 // 超时未确认：设备可能已经开了（只是还没回执）
                 AppLog.shared.w("开阀确认超时（预算 \(budgetMs)ms 用完）")
                 break
             }
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try? await pollPause()
             guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+            guard !Task.isCancelled else { return .unconfirmed("开启结果未确认，请检查是否出水") }
 
             guard let r = try? await downRateResult(snCode: snCode, project: project) else { continue }
             guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
@@ -126,8 +152,25 @@ enum CloudShower {
             }
         }
 
+        if !opened, let using = try? await queryUsing(snCode: snCode, project: project) {
+            guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
+            if using.deviceInUse == true,
+               let fallbackOrderNo = using.ownedOrderNo(snCode: snCode),
+               !ActiveOrderStore.wasFinished(snCode: snCode, orderNo: fallbackOrderNo) {
+                opened = true
+                confirmedOrderNo = fallbackOrderNo
+                AppLog.shared.i("开阀结果由 queryUsing 兜底确认 orderNo=\(fallbackOrderNo)")
+                return .opened(
+                    orderNo: confirmedOrderNo,
+                    consumeDate: consumeDate,
+                    autoDisCon: autoDisCon,
+                    preDeduct: using.data?.preDeductMoney?.value ?? rateResp.data?.preDeductYuan
+                )
+            }
+        }
+
         guard opened else {
-            return .failed("开启结果未确认，请检查是否出水，勿重复开启")
+            return .unconfirmed("开启结果未确认，请检查是否出水")
         }
 
         AppLog.shared.i("云端开阀成功 orderNo=\(confirmedOrderNo) autoDisCon=\(autoDisCon)s")

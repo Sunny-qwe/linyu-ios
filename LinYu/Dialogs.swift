@@ -218,7 +218,7 @@ struct DeviceDetailDialogView: View {
                         DetailRowView(label: "预扣金额", value: MoneyFormat.withSymbol(device.withholdYuan))
                         DetailRowView(label: "状态", value: isActive ? "使用中" : "空闲")
                         if device.needsBluetoothControl {
-                            Text("使用期间请保持蓝牙开启并留在设备附近，以便结束用水。")
+                            Text("使用时请保持蓝牙开启并靠近设备")
                                 .font(.system(size: 13))
                                 .foregroundStyle(colors.textSecondary)
                                 .lineSpacing(4)
@@ -258,10 +258,7 @@ struct DeviceDetailDialogView: View {
             if confirmForceStart {
                 DialogScrim(onTapOutside: { confirmForceStart = false }) {
                     AlertCard(title: "结束当前用水并重新开启？", titleAlign: .leading) {
-                        Text(
-                            "这会立即通过蓝牙关闭该设备阀门，确认回到空闲后开始你的计费。" +
-                            "若现场确实有人正在用水，对方出水会被直接中断。请确认现场无人使用后再继续。"
-                        )
+                        Text("将通过蓝牙强制关阀后开始你的计费")
                         .font(.system(size: 14))
                         .foregroundStyle(colors.textPrimary)
                         .lineSpacing(4)
@@ -334,10 +331,16 @@ struct ShowerErrorDialogView: View {
 
     private var shownBills: [UnpaidBill] { kind == .serverRejected ? unpaid : [] }
 
+    private var dialogTitle: String {
+        if !shownBills.isEmpty { return "开阀失败 · 有未扣账单" }
+        if kind == .unconfirmed { return "开启结果未确认" }
+        return "开阀失败"
+    }
+
     var body: some View {
         ZStack {
             DialogScrim(onTapOutside: onDismiss) {
-                AlertCard(title: shownBills.isEmpty ? "开阀失败" : "开阀失败 · 有未扣账单",
+                AlertCard(title: dialogTitle,
                           titleAlign: .leading) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(message)
@@ -401,7 +404,7 @@ struct BleRetryDialogView: View {
     var body: some View {
         DialogScrim(onTapOutside: onDismiss) {
             AlertCard(title: "尝试蓝牙开启？", titleAlign: .center) {
-                Text("云端开启失败。若设备支持蓝牙控制，请靠近设备后重试。")
+                Text("云端开启失败，可靠近设备尝试蓝牙开启")
                     .font(.system(size: 14))
                     .foregroundStyle(colors.textSecondary)
                     .lineSpacing(6)

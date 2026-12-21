@@ -268,5 +268,135 @@ enum DeviceControlRegression {
         check(SettlementEngine.isUnsettledPreDeductResponse(stalePreDeduct), "识别 Issue #24 未结算全额预扣响应")
         check(!SettlementEngine.isUnsettledPreDeductResponse(realSettled), "已真实扣费账单不被误拦")
         check(!SettlementEngine.isUnsettledPreDeductResponse(realZeroConsume), "真实零消费不被误拦")
+
+        // Issue #28：downRate 慢响应（+5.5s）后确认轮询仍应独立拥有完整预算
+        final class FakeClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = Date(timeIntervalSince1970: 1_000)
+            func now() -> Date { lock.lock(); defer { lock.unlock() }; return value }
+            func advance(_ seconds: TimeInterval) { lock.lock(); defer { lock.unlock() }; value = value.addingTimeInterval(seconds) }
+        }
+        let ratePath = "/order/tcpDevice/downRate/rateOrder"
+        let resultPath = "/order/tcpDevice/query/downRateResult"
+        let waiting = #"{"success":true,"errorCode":1,"errorMessage":"网络通讯慢,请稍后再试","data":null}"#
+        let openedResp = #"{"success":true,"errorCode":0,"errorMessage":"成功","data":{"deviceSnCode":"A","orderNo":"slow-open-1","state":1,"result":0}}"#
+
+        let clock1 = FakeClock()
+        var resultReads = 0
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[ratePath] = idle
+        ApiClient.postResponses[resultPath] = waiting
+        ApiClient.onPost = {
+            if ApiClient.postPaths.last == ratePath {
+                clock1.advance(5.5)
+            } else if ApiClient.postPaths.last == resultPath {
+                resultReads += 1
+                if resultReads == 2 { ApiClient.postResponses[resultPath] = openedResp }
+            }
+        }
+        if case let .opened(orderNo, _, _, _) = await CloudShower.open(
+            snCode: "A",
+            budgetMs: 6_000,
+            project: project,
+            pollPause: { clock1.advance(0.7) },
+            clock: { clock1.now() }
+        ) {
+            check(orderNo == "slow-open-1" && resultReads == 2,
+                  "downRate 慢响应后确认轮询仍独立计时并在第 2 轮确认开阀")
+        } else { check(false, "downRate 慢响应不应导致第 1 轮后即超时放弃") }
+
+        // 轮询始终未确认时，兜底查询 queryUsing 若已生成本人订单则直接恢复
+        let clock2 = FakeClock()
+        var fallbackQueries = 0
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[ratePath] = idle
+        ApiClient.postResponses[resultPath] = waiting
+        ApiClient.onPost = {
+            if ApiClient.postPaths.last == usingPath && ApiClient.postPaths.contains(resultPath) {
+                fallbackQueries += 1
+                ApiClient.postResponses[usingPath] = #"{"success":false,"errorCode":307,"data":{"snCode":"A","orderNo":"fallback-open-1","isOwner":true}}"#
+            }
+        }
+        if case let .opened(orderNo, _, _, _) = await CloudShower.open(
+            snCode: "A",
+            budgetMs: 12_000,
+            project: project,
+            pollPause: { clock2.advance(0.7) },
+            clock: { clock2.now() }
+        ) {
+            check(orderNo == "fallback-open-1" && fallbackQueries == 1,
+                  "downRateResult 全程未就绪时由 queryUsing 兜底确认开阀")
+        } else { check(false, "queryUsing 已见本人订单时应兜底返回 opened") }
+
+        // 轮询与兜底均未确认时返回 unconfirmed
+        let clock3 = FakeClock()
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[ratePath] = idle
+        ApiClient.postResponses[resultPath] = waiting
+        ApiClient.onPost = nil
+        if case .unconfirmed = await CloudShower.open(
+            snCode: "A",
+            budgetMs: 12_000,
+            project: project,
+            pollPause: { clock3.advance(0.7) },
+            clock: { clock3.now() }
+        ) {
+            check(ApiClient.postPaths.filter { $0 == resultPath }.count == 12 &&
+                  ApiClient.postPaths.filter { $0 == usingPath }.count == 2,
+                  "轮询与兜底均未确认时返回 unconfirmed 而非 failed")
+        } else { check(false, "轮询与兜底均未确认时应返回 unconfirmed") }
+
+        ApiClient.onPost = nil
+        ApiClient.postResponses.removeValue(forKey: usingPath)
+        ApiClient.postResponses.removeValue(forKey: ratePath)
+        ApiClient.postResponses.removeValue(forKey: resultPath)
+
+        // Issue #24 边缘路径：恢复时 queryUsing 提前回空闲，再核对 consumeOrder/result/query
+        let consumePath = "/order/consumeOrder/result/query"
+        ActiveOrderStore.upsert(ActiveOrderRecord(snCode: "A", orderNo: "order-a", deviceName: "A",
+                                                  deviceMac: "A", deviceEmoji: "🚿", preDeduct: 5))
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[consumePath] = stalePreDeduct
+        if case let .resumed(orderNo, _) = await CloudShower.open(
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+        ) {
+            check(orderNo == "order-a" && ActiveOrderStore.find("A") != nil,
+                  "恢复时 queryUsing 提前空闲但仍未结算预扣，继续恢复且不删本地记录")
+        } else { check(false, "未结算预扣时应继续恢复原订单") }
+
+        var consumeFailed = false
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses.removeValue(forKey: consumePath)
+        ApiClient.onPost = {
+            if ApiClient.postPaths.last == consumePath && !consumeFailed {
+                consumeFailed = true
+                ApiClient.failPost = true
+            }
+        }
+        if case .failed = await CloudShower.open(
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+        ) {
+            check(ActiveOrderStore.find("A") != nil,
+                  "恢复核对结算接口网络失败时保留本地活跃订单")
+        } else { check(false, "结算核对网络异常不应误判已结束") }
+        ApiClient.failPost = false
+        ApiClient.onPost = nil
+
+        ApiClient.postPaths = []
+        ApiClient.postResponses[usingPath] = idle
+        ApiClient.postResponses[consumePath] = realSettled
+        if case .failed = await CloudShower.open(
+            snCode: "A", allowNewOrder: false, expectedOrderNo: "order-a", project: project
+        ) {
+            check(ActiveOrderStore.find("A") == nil,
+                  "恢复核对确认已结算后清理本地活跃订单")
+        } else { check(false, "已结算订单恢复时应提示结束并清理") }
+        ApiClient.postResponses.removeValue(forKey: usingPath)
+        ApiClient.postResponses.removeValue(forKey: consumePath)
     }
 }

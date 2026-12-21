@@ -176,7 +176,7 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
         let name = device.count > 14 ? "…" + String(device.suffix(13)) : device
         let content = UNMutableNotificationContent()
         content.title = (reason == nil ? "关阀状态未确认 · " : "关阀失败 · ") + name
-        content.body = "关闭结果未确认，设备可能仍在出水，请检查设备后重试"
+        content.body = "关闭未确认，设备可能仍在出水"
         content.threadIdentifier = "linyu.finished." + Self.accountKey
         content.userInfo = ["accountKey": Self.accountKey, "kind": NotificationKind.closeProblem.rawValue]
         content.interruptionLevel = .passive
