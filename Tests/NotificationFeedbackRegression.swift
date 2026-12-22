@@ -22,6 +22,23 @@ enum NotificationFeedbackRegression {
         check(NotificationKind.finished.destination == 1 && NotificationKind.autoClosed.destination == 1 &&
               NotificationKind.occupied.destination == 0 && NotificationKind.openFailed.destination == 0 &&
               NotificationKind.closeProblem.destination == 0, "结算去账单，设备占用和开关阀失败去首页")
+        let truncatedInUse = NotificationPolicy.titleWithDevice(prefix: "正在使用 · ", device: "龙川北苑 3号楼南 320房")
+        check(truncatedInUse == "正在使用 · …号楼南 320房" && truncatedInUse.hasSuffix("320房") && !truncatedInUse.contains("… "),
+              "长设备名通知标题从左侧省略且保留房间号")
+        check(NotificationPolicy.titleWithDevice(prefix: "正在使用 · ", device: "320房") == "正在使用 · 320房",
+              "短设备名通知标题不误省略")
+        check(!NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: false, activitiesEnabled: true, hasActiveActivity: true, inForeground: true, lastRequestFailed: false),
+              "不支持实时活动时保留使用中通知")
+        check(!NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: true, activitiesEnabled: false, hasActiveActivity: true, inForeground: true, lastRequestFailed: false),
+              "关闭实时活动权限时保留使用中通知")
+        check(NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: true, activitiesEnabled: true, hasActiveActivity: true, inForeground: false, lastRequestFailed: true),
+              "已有活跃实时活动时无论前后台均抑制重复通知")
+        check(NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: true, activitiesEnabled: true, hasActiveActivity: false, inForeground: true, lastRequestFailed: false),
+              "前台启动实时活动期间暂不闪弹重复通知")
+        check(!NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: true, activitiesEnabled: true, hasActiveActivity: false, inForeground: false, lastRequestFailed: false),
+              "后台无法新建实时活动时保留使用中通知兜底")
+        check(!NotificationPolicy.shouldSuppressInUseNotification(liveActivitySupported: true, activitiesEnabled: true, hasActiveActivity: false, inForeground: true, lastRequestFailed: true),
+              "实时活动创建失败后立即回退使用中通知")
         defer { ApiClient.getResponses = [:]; ApiClient.postResponse = #"{"success":true,"data":null}"# }
         let owner = "quota-test:" + UUID().uuidString
         defer { UserDefaults.standard.removeObject(forKey: "useCodeQuota_" + owner) }

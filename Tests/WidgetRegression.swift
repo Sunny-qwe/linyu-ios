@@ -233,12 +233,12 @@ import Foundation
            let stopCmd = WidgetCommand(url: stopURL),
            let homeURL = URL(string: laSingle.state.homeURLString),
            let homeCmd = WidgetCommand(url: homeURL) {
-            check(laSingle.state.deviceName == "320房" &&
+            check(laSingle.state.deviceName == "龙川北苑 3号楼南 320房" &&
                   laSingle.state.runningCount == 1 &&
                   !laSingle.state.isStopping &&
                   stopCmd.kind == .stop && stopCmd.matches(laSnapshot) &&
                   homeCmd.kind == .shower && homeCmd.kind.isNavigation,
-                  "实时活动单台进行中显示短名并提供合法关阀与使用页链接")
+                  "实时活动单台进行中保留完整设备名并提供合法关阀与使用页链接")
         } else {
             check(false, "实时活动单台进行中应生成完整状态与关阀链接")
         }
@@ -259,7 +259,7 @@ import Foundation
            let multiHomeURL = URL(string: laMulti.state.homeURLString),
            let multiHomeCmd = WidgetCommand(url: multiHomeURL) {
             check(laMulti.state.runningCount == 2 &&
-                  laMulti.state.deviceName == "多台用水中" &&
+                  laMulti.state.deviceName == "2 台设备正在用水" &&
                   laMulti.state.startedAtMs == 1_699_999_999_000 &&
                   laMulti.state.stopURLString == nil &&
                   multiHomeCmd.kind == .home,

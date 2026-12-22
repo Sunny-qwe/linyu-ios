@@ -41,7 +41,7 @@ enum WaterLiveActivityPolicy {
                 owner: snapshot.owner,
                 state: WaterLiveActivityState(
                     snCode: "__multi__",
-                    deviceName: "多台用水中",
+                    deviceName: "\(running.count) 台设备正在用水",
                     startedAtMs: earliest.startedAt,
                     preDeduct: 0,
                     isStopping: isStopping,
@@ -53,7 +53,8 @@ enum WaterLiveActivityPolicy {
         }
 
         let showerURLString = WidgetCommand.url(.shower, snapshot: snapshot, device: earliest).absoluteString
-        let shortName = WidgetControlPolicy.shortName(earliest.name.isEmpty ? "热水器" : earliest.name)
+        let rawName = earliest.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = rawName.isEmpty ? "热水器" : rawName
         let stopURLString = isStopping
             ? nil
             : WidgetCommand.url(.stop, snapshot: snapshot, device: earliest).absoluteString
@@ -62,7 +63,7 @@ enum WaterLiveActivityPolicy {
             owner: snapshot.owner,
             state: WaterLiveActivityState(
                 snCode: earliest.id,
-                deviceName: shortName,
+                deviceName: displayName,
                 startedAtMs: earliest.startedAt,
                 preDeduct: earliest.preDeduct,
                 isStopping: isStopping,
