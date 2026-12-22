@@ -10,12 +10,36 @@ import ActivityKit
 final class WaterLiveActivityManager {
     static let shared = WaterLiveActivityManager()
 
+    var onFallbackToNotification: (() -> Void)?
+
     private var pending: (plan: WaterLiveActivityPlan?, force: Bool)?
     private var syncTask: Task<Void, Never>?
     private var lastAppliedPlan: WaterLiveActivityPlan?
     private var hasAppliedOnce = false
+    private var lastRequestFailed = false
 
     private init() {}
+
+    /// 实时活动是否正承载当前账号的「正在使用」状态（用于避免与普通通知重复）。
+    func isCoveringInUse(owner: String) -> Bool {
+        #if canImport(ActivityKit) && os(iOS)
+        guard #available(iOS 17.0, *), !owner.isEmpty else { return false }
+        let enabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        let hasActive = Activity<WaterLiveActivityAttributes>.activities.contains {
+            $0.attributes.owner == owner &&
+                ($0.activityState == .active || $0.activityState == .stale)
+        }
+        return NotificationPolicy.shouldSuppressInUseNotification(
+            liveActivitySupported: true,
+            activitiesEnabled: enabled,
+            hasActiveActivity: hasActive,
+            inForeground: UIApplication.shared.applicationState != .background,
+            lastRequestFailed: lastRequestFailed
+        )
+        #else
+        return false
+        #endif
+    }
 
     func sync(snapshot: WidgetSnapshot, force: Bool = false) {
         #if canImport(ActivityKit) && os(iOS)
@@ -51,6 +75,7 @@ final class WaterLiveActivityManager {
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
             lastAppliedPlan = nil
+            lastRequestFailed = false
             hasAppliedOnce = true
             return
         }
@@ -60,7 +85,9 @@ final class WaterLiveActivityManager {
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
             lastAppliedPlan = nil
+            lastRequestFailed = false
             hasAppliedOnce = true
+            onFallbackToNotification?()
             return
         }
 
@@ -81,7 +108,9 @@ final class WaterLiveActivityManager {
                 await match.update(content)
             }
             lastAppliedPlan = plan
+            lastRequestFailed = false
             hasAppliedOnce = true
+            AppNotifications.shared.clearAllInUse()
             return
         }
 
@@ -99,11 +128,15 @@ final class WaterLiveActivityManager {
                 pushType: nil
             )
             lastAppliedPlan = plan
+            lastRequestFailed = false
             hasAppliedOnce = true
+            AppNotifications.shared.clearAllInUse()
         } catch {
             lastAppliedPlan = nil
+            lastRequestFailed = true
             hasAppliedOnce = false
             AppLog.shared.w("启动实时活动失败：\(error.localizedDescription)")
+            onFallbackToNotification?()
         }
     }
     #endif

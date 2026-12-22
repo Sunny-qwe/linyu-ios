@@ -388,143 +388,178 @@ struct LinYuWaterControl: ControlWidget {
 
 #if canImport(ActivityKit) && os(iOS)
 @available(iOS 17.0, *)
-struct LinYuWaterLiveActivity: Widget {
-    private let accentBlue = Color(red: 0.376, green: 0.647, blue: 0.98)
-    private let cardBackground = Color(red: 15/255, green: 23/255, blue: 32/255)
-    private let stopRed = Color(red: 239/255, green: 68/255, blue: 68/255)
+private struct WaterLiveActivityIcon: View {
+    let size: CGFloat
+    let color: Color
 
-    private func startDate(_ state: WaterLiveActivityState) -> Date {
+    var body: some View {
+        // qs_water_active 是自定义 SF Symbol（.symbolset），按文字字号缩放才能保持矢量比例与着色
+        Image("qs_water_active")
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size, weight: .regular))
+            .foregroundStyle(color)
+    }
+}
+
+@available(iOS 17.0, *)
+private struct WaterLiveActivityActionView: View {
+    let state: WaterLiveActivityState
+    let darkSurface: Bool
+
+    var body: some View {
+        if state.isStopping {
+            Text("正在关闭…")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(darkSurface ? Color(red: 252/255, green: 211/255, blue: 77/255) : Color(red: 180/255, green: 83/255, blue: 9/255))
+                .fixedSize()
+        } else if let stopStr = state.stopURLString, let stopURL = URL(string: stopStr) {
+            Link(destination: stopURL) {
+                Text("结束")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(darkSurface ? .white : Color(red: 220/255, green: 38/255, blue: 38/255))
+                    .padding(.horizontal, 18)
+                    .frame(height: 34)
+                    .background(
+                        Color(red: 239/255, green: 68/255, blue: 68/255).opacity(darkSurface ? 0.25 : 0.13),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            darkSurface
+                                ? Color(red: 248/255, green: 113/255, blue: 113/255).opacity(0.48)
+                                : Color(red: 220/255, green: 38/255, blue: 38/255).opacity(0.28),
+                            lineWidth: 0.75
+                        )
+                    )
+            }
+            .fixedSize()
+        } else if state.runningCount >= 2 {
+            Text("轻点查看")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(darkSurface ? Color.white.opacity(0.68) : Color.secondary)
+                .fixedSize()
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct WaterLiveActivityBannerView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let state: WaterLiveActivityState
+
+    private var startDate: Date {
         Date(timeIntervalSince1970: max(0, Double(state.startedAtMs) / 1000))
     }
 
-    private func titleText(_ state: WaterLiveActivityState) -> String {
-        state.runningCount >= 2 ? "多台用水中（\(state.runningCount)台）" : state.deviceName
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var accentColor: Color {
+        isDark
+            ? Color(red: 88/255, green: 166/255, blue: 255/255)
+            : Color(red: 37/255, green: 99/255, blue: 235/255)
     }
 
-    private func subtitleText(_ state: WaterLiveActivityState) -> String {
-        if state.isStopping { return "正在关闭…" }
-        if state.runningCount >= 2 { return "轻点打开查看" }
-        return state.preDeduct > 0 ? "预扣 · \(MoneyFormat.withSymbol(state.preDeduct))" : "使用中"
-    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                WaterLiveActivityIcon(size: 17, color: accentColor)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        accentColor.opacity(isDark ? 0.16 : 0.11),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(accentColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.75)
+                    )
 
-    @ViewBuilder
-    private func stopPill(_ url: URL) -> some View {
-        Link(destination: url) {
-            Text("结束用水")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(stopRed.opacity(0.28), in: Capsule())
-                .overlay(Capsule().strokeBorder(stopRed.opacity(0.55), lineWidth: 1))
+                Text(state.deviceName)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(alignment: .center, spacing: 12) {
+                Text(startDate, style: .timer)
+                    .font(.system(size: 28, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                WaterLiveActivityActionView(state: state, darkSurface: isDark)
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+}
+
+@available(iOS 17.0, *)
+struct LinYuWaterLiveActivity: Widget {
+    private let islandAccent = Color(red: 88/255, green: 166/255, blue: 255/255)
+
+    private func startDate(_ state: WaterLiveActivityState) -> Date {
+        Date(timeIntervalSince1970: max(0, Double(state.startedAtMs) / 1000))
     }
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WaterLiveActivityAttributes.self) { context in
             let state = context.state
             let homeURL = URL(string: state.homeURLString)
-            HStack(spacing: 12) {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(accentBlue)
-                    .frame(width: 38, height: 38)
-                    .background(accentBlue.opacity(0.16), in: Circle())
-                    .overlay(Circle().strokeBorder(accentBlue.opacity(0.32), lineWidth: 1))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(titleText(state))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                    Text(subtitleText(state))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
-                }
-                .layoutPriority(1)
-
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text(startDate(state), style: .timer)
-                        .font(.system(size: 20, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 86, alignment: .trailing)
-                    if let stopStr = state.stopURLString, let stopURL = URL(string: stopStr) {
-                        stopPill(stopURL)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .activityBackgroundTint(cardBackground)
-            .activitySystemActionForegroundColor(.white)
-            .widgetURL(homeURL)
+            // 不覆盖 activityBackgroundTint，沿用系统原生半透明液态玻璃材质
+            WaterLiveActivityBannerView(state: state)
+                .widgetURL(homeURL)
         } dynamicIsland: { context in
             let state = context.state
             let homeURL = URL(string: state.homeURLString)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "drop.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(accentBlue)
-                        Text(titleText(state))
-                            .font(.system(size: 14, weight: .semibold))
+                    WaterLiveActivityIcon(size: 19, color: islandAccent)
+                        .padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(state.deviceName)
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .truncationMode(.head)
-                    }
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    Text(startDate(state), style: .timer)
-                        .font(.system(size: 18, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(accentBlue)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 76, alignment: .trailing)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 8) {
-                        Text(subtitleText(state))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.78))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let stopStr = state.stopURLString, let stopURL = URL(string: stopStr) {
-                            stopPill(stopURL)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        HStack(alignment: .center, spacing: 12) {
+                            Text(startDate(state), style: .timer)
+                                .font(.system(size: 24, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            WaterLiveActivityActionView(state: state, darkSurface: true)
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
             } compactLeading: {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(accentBlue)
+                WaterLiveActivityIcon(size: 15, color: islandAccent)
             } compactTrailing: {
                 Text(startDate(state), style: .timer)
                     .font(.system(size: 12, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(accentBlue)
+                    .foregroundStyle(islandAccent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 44, alignment: .trailing)
             } minimal: {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accentBlue)
+                WaterLiveActivityIcon(size: 14, color: islandAccent)
             }
             .widgetURL(homeURL)
-            .keylineTint(accentBlue)
+            .keylineTint(islandAccent)
         }
     }
 }

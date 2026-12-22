@@ -240,6 +240,9 @@ struct MainTabView: View {
             flow.centralProvider = { [scanner] in scanner.manager }
             flow.deviceInfoProvider = { [store] sn in store.deviceInfos[sn] }
             flow.deductService = deduct
+            WaterLiveActivityManager.shared.onFallbackToNotification = { [weak flow] in
+                flow?.refreshInUseNotifications()
+            }
             store.onBillsLoaded = { [weak flow] bills in _ = flow?.reconcileLoadedBills(bills) }
             await processNotificationActions()
             await processWidgetCommand()

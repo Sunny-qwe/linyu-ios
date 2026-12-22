@@ -41,12 +41,16 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
         center.setNotificationCategories([category])
     }
 
-    /// 开阀成功后挂一条「使用中」通知（对照 Android `Notifier.notifyInUse`）
-    func inUse(device: String, snCode: String, orderNo: String, startedAt: Int64) {
+    /// 开阀成功后挂一条「使用中」通知（对照 Android `Notifier.notifyInUse`）。
+    /// 当实时活动已覆盖当前使用状态时跳过，避免锁屏重复提醒。
+    @MainActor func inUse(device: String, snCode: String, orderNo: String, startedAt: Int64) {
         guard Prefs.notifyEnabled else { return }
-        let name = device.count > 14 ? "…" + String(device.suffix(13)) : device
+        if WaterLiveActivityManager.shared.isCoveringInUse(owner: Self.accountKey) {
+            clearInUse(snCode: snCode)
+            return
+        }
         let content = UNMutableNotificationContent()
-        content.title = "正在使用 · " + name
+        content.title = NotificationPolicy.titleWithDevice(prefix: "正在使用 · ", device: device)
         let snapshot = "\(startedAt):\(orderNo)"
         guard inUseOrders[snCode] != snapshot else { return }
         inUseOrders[snCode] = snapshot
@@ -145,15 +149,40 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
         center.removePendingNotificationRequests(withIdentifiers: [id])
         center.removeDeliveredNotifications(withIdentifiers: [id])
     }
+    /// 实时活动生效后移除所有「正在使用」状态通知，不影响结束/自动关停/异常通知。
+    @MainActor func clearAllInUse() {
+        let knownIDs = inUseOrders.keys.map {
+            DeviceNotificationTarget.notificationID(snCode: $0, finished: false)
+        }
+        inUseOrders.removeAll()
+        if !knownIDs.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: knownIDs)
+            center.removeDeliveredNotifications(withIdentifiers: knownIDs)
+        }
+        center.getDeliveredNotifications { [weak self] values in
+            let ids = values
+                .filter { $0.request.content.categoryIdentifier == Self.inUseCategory }
+                .map { $0.request.identifier }
+            if !ids.isEmpty { self?.center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+        center.getPendingNotificationRequests { [weak self] values in
+            let ids = values
+                .filter { $0.content.categoryIdentifier == Self.inUseCategory }
+                .map { $0.identifier }
+            if !ids.isEmpty { self?.center.removePendingNotificationRequests(withIdentifiers: ids) }
+        }
+    }
     func finished(order: PendingSettlement, amount: Double?, automatic: Bool) {
         // 使用中通知在确认关阀时撤销，不能等异步结算返回再删：同设备可能已开新单。
         guard Prefs.notifyEnabled else { return }
         let device = order.deviceName
         let snCode = order.snCode
         let elapsed = order.elapsedSec
-        let name = device.count > 14 ? "…" + String(device.suffix(13)) : device
         let content = UNMutableNotificationContent()
-        content.title = (automatic ? "设备已自动关停 · " : "使用结束 · ") + name
+        content.title = NotificationPolicy.titleWithDevice(
+            prefix: automatic ? "设备已自动关停 · " : "使用结束 · ",
+            device: device
+        )
         content.threadIdentifier = "linyu.finished." + Self.accountKey
         content.userInfo["accountKey"] = Self.accountKey
         content.userInfo["kind"] = (automatic ? NotificationKind.autoClosed : .finished).rawValue
@@ -173,9 +202,11 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
     /// Android showCloseUnconfirmed/showCloseFailed；不移除使用中通知或停止入口。
     func closeProblem(device: String, snCode: String, reason: String? = nil) {
         guard Prefs.notifyEnabled else { return }
-        let name = device.count > 14 ? "…" + String(device.suffix(13)) : device
         let content = UNMutableNotificationContent()
-        content.title = (reason == nil ? "关阀状态未确认 · " : "关阀失败 · ") + name
+        content.title = NotificationPolicy.titleWithDevice(
+            prefix: reason == nil ? "关阀状态未确认 · " : "关阀失败 · ",
+            device: device
+        )
         content.body = "关闭未确认，设备可能仍在出水"
         content.threadIdentifier = "linyu.finished." + Self.accountKey
         content.userInfo = ["accountKey": Self.accountKey, "kind": NotificationKind.closeProblem.rawValue]
@@ -193,9 +224,9 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
         guard Prefs.notifyEnabled else { return }
         let content = UNMutableNotificationContent()
         let kind: NotificationKind = occupied ? .occupied : .openFailed
-        let name = device.count > 14 ? "…" + String(device.suffix(13)) : device
-        content.title = occupied ? "设备占用中" : "开阀失败 · " + name
-        content.body = occupied ? name + "正在使用中" : LoginFeedback.chineseMessage(reason, fallback: "开启失败，请重试")
+        let shortName = NotificationPolicy.leftTruncatedDevice(device, maxUnits: 18)
+        content.title = occupied ? "设备占用中" : NotificationPolicy.titleWithDevice(prefix: "开阀失败 · ", device: device)
+        content.body = occupied ? shortName + "正在使用中" : LoginFeedback.chineseMessage(reason, fallback: "开启失败，请重试")
         content.userInfo = ["accountKey": Self.accountKey, "kind": kind.rawValue]
         content.threadIdentifier = "linyu.events." + Self.accountKey
         content.interruptionLevel = .passive

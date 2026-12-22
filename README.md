@@ -8,9 +8,9 @@
 
 趣智校园第三方 iOS 客户端，用于控制校园热水器、查看消费账单。以简洁的界面提供设备操作、消费统计与个性化设置
 
-**⬇️ [下载 LinYu-3.2.6.ipa](https://github.com/Sunny-qwe/linyu-ios/releases/tag/v3.2.6)** · [安装教程](https://github.com/yehu-imei/Guides/blob/main/Tutorial/.ipa%E7%9A%84%E5%AE%85%E8%A3%85.md)
+**⬇️ [下载 LinYu-3.2.7.ipa](https://github.com/Sunny-qwe/linyu-ios/releases/tag/v3.2.7)** · [安装教程](https://github.com/yehu-imei/Guides/blob/main/Tutorial/.ipa%E7%9A%84%E5%AE%85%E8%A3%85.md)
 
-> 支持 iOS 16 及以上，桌面小组件需 iOS 17 及以上，控制中心开关需 iOS 18 及以上。IPA 需要自行签名安装
+> 支持 iOS 16 及以上，桌面小组件与实时活动需 iOS 17 及以上，控制中心开关需 iOS 18 及以上。IPA 需要自行签名安装
 > Android 版本请前往 [淋浴主仓库](https://github.com/yehu-imei/linyu)
 
 ## ✨ 功能
@@ -33,6 +33,7 @@
 
 ### 🧩 桌面小组件与控制中心
 
+- **灵动岛与锁屏实时活动（iOS 17+）**：用水期间在灵动岛和锁屏展示设备名、实时计时与一键结束入口，生效时自动替代重复的「正在使用」通知
 - **控制中心开关（iOS 18+）**：在系统控制中心、锁屏底部或操作按钮添加「淋浴开关」，一键开启或关闭上次使用的设备
 - **小型组件**：设备信息、使用状态、上次消费与开关入口
 - **中型组件**：切换设备控制、附近设备和账单页面
