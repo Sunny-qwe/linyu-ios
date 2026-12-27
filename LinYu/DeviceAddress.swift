@@ -18,6 +18,60 @@ enum DeviceAddress {
         guard bytes[0] == 0, bytes[1] == 0 else { return nil }
         return bytes.dropFirst(2).map { String(format: "%02X", $0) }.joined()
     }
+
+    /// 兼容水表被他人占用时厂商前缀字节非 `00 00` 的广播包：
+    /// 仅在广播名含 `KLCXKJ-Water` **且** 服务 UUID 含 `FEE7`、厂商数据仍为 8 字节时取后 6 字节作候选 SN，
+    /// 后续仍需服务端台账确认，避免误收无关外设。
+    static func fallbackWaterMeterSN(
+        manufacturerData: Data?,
+        hasWaterMeterName: Bool,
+        hasKlcxkjService: Bool
+    ) -> String? {
+        if let strict = advertisedSN(manufacturerData) { return strict }
+        guard hasWaterMeterName && hasKlcxkjService,
+              let data = manufacturerData, data.count == 8 else { return nil }
+        let bytes = Array(data)
+        let macBytes = bytes.dropFirst(2)
+        guard macBytes.contains(where: { $0 != 0 }) else { return nil }
+        return macBytes.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// 将 12 位十六进制 SN 格式化为冒号分隔 MAC，格式不符则原样返回。
+    static func formatMac(_ sn: String) -> String {
+        guard let hex = normalize(sn) else { return sn }
+        return stride(from: 0, to: 12, by: 2).map { offset in
+            let start = hex.index(hex.startIndex, offsetBy: offset)
+            let end = hex.index(start, offsetBy: 2)
+            return String(hex[start..<end])
+        }.joined(separator: ":")
+    }
+
+    /// 当设备占用态下广播包格式变化（长度/前缀/字节序变化）时，从原始广播数据中精确匹配已知水表 6 字节 MAC（正序或反序）。
+    /// 仅当唯一命中一台已知设备时返回，避免误认。
+    static func matchKnownSN(in data: Data?, knownHexSNs: Set<String>) -> String? {
+        guard let data, data.count >= 6, !knownHexSNs.isEmpty else { return nil }
+        var matched: String?
+        for sn in knownHexSNs {
+            guard let hex = normalize(sn) else { continue }
+            var forward: [UInt8] = []
+            forward.reserveCapacity(6)
+            var idx = hex.startIndex
+            for _ in 0..<6 {
+                let next = hex.index(idx, offsetBy: 2)
+                guard let byte = UInt8(hex[idx..<next], radix: 16) else { forward.removeAll(); break }
+                forward.append(byte)
+                idx = next
+            }
+            guard forward.count == 6, forward.contains(where: { $0 != 0 }) else { continue }
+            let fwdData = Data(forward)
+            let revData = Data(forward.reversed())
+            if data.range(of: fwdData) != nil || data.range(of: revData) != nil {
+                if let prev = matched, prev != hex { return nil }
+                matched = hex
+            }
+        }
+        return matched
+    }
 }
 
 enum DeviceLookup {

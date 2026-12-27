@@ -135,6 +135,7 @@ struct DataStoreRegression {
         await SharedStoreSessionRegression.run(check: check)
         UserCardLayoutRegression.run(check: check)
         HomeDeviceLayoutRegression.run(check: check)
+        NearbyDeviceCacheRegression.run(check: check)
         BleCallbackRegression.run(check: check)
         BleReplyBufferRegression.run(check: check)
         await BleSettlementRegression.run(check: check)

@@ -39,6 +39,8 @@ struct MainScreenView: View {
     @State private var showQr = false
     @State private var homeLayout = HomeDeviceLayout()
     @State private var layoutOwner = ""
+    @State private var cachedNearby: [KnownNearbyDevice] = []
+    @State private var nearbyCacheOwner = ""
 
     /// 寝室筛选条件（ViewModel 的等价物：改完要立刻刷新列表）
     @AppStorage("boundRoom") private var storedRoom = ""
@@ -64,6 +66,67 @@ struct MainScreenView: View {
             let name = store.deviceInfos[sn]?.deviceName ?? d.name
             return DeviceInfo.inSameRoom(boundKey: boundRoom, deviceName: name)
         }
+    }
+
+    /// 当前未收到实时广播、但仍应在「附近设备」中展示的已知设备（例如被他人连接后停止广播的本宿舍设备）
+    private var fallbackNearbyDevices: [KnownNearbyDevice] {
+        let liveSource = editing ? scanned : filtered
+        var liveKeys = Set<String>()
+        for device in liveSource {
+            if let sn = device.parsedSnCode {
+                liveKeys.insert(sn)
+                if let norm = DeviceAddress.normalize(sn) { liveKeys.insert(norm) }
+                if let info = store.deviceInfos[sn] {
+                    if let ledger = info.snCode {
+                        liveKeys.insert(ledger)
+                        if let norm = DeviceAddress.normalize(ledger) { liveKeys.insert(norm) }
+                    }
+                    if let mac = info.macAddress, let norm = DeviceAddress.normalize(mac) {
+                        liveKeys.insert(norm)
+                    }
+                }
+            }
+        }
+        var occupiedKeys = Set<String>()
+        for (sn, isOwner) in flow.deviceOwner where !isOwner {
+            occupiedKeys.insert(sn)
+            if let norm = DeviceAddress.normalize(sn) { occupiedKeys.insert(norm) }
+            if let mac = store.deviceInfos[sn]?.macAddress, let norm = DeviceAddress.normalize(mac) {
+                occupiedKeys.insert(norm)
+            }
+        }
+        let lastDevice: KnownNearbyDevice? = {
+            let sn = Prefs.lastDeviceSnCode
+            guard !sn.isEmpty else { return nil }
+            let info = store.deviceInfos[sn]
+            let rawName = info?.deviceName ?? (Prefs.lastDeviceRawName.isEmpty ? Prefs.lastDeviceName : Prefs.lastDeviceRawName)
+            let display = info?.displayName ?? (Prefs.lastDeviceName.isEmpty ? sn : Prefs.lastDeviceName)
+            return KnownNearbyDevice(
+                snCode: info?.snCode ?? sn,
+                macAddress: info?.macAddress ?? (Prefs.lastDeviceMac.isEmpty ? sn : Prefs.lastDeviceMac),
+                deviceName: rawName,
+                displayName: display,
+                emoji: info?.typeEmoji ?? Prefs.lastDeviceEmoji,
+                isBle: (info?.needsBluetoothControl ?? false) || Prefs.isBleDevice(sn),
+                peripheralUUID: scanner.peripheralUUID(forSn: sn)?.uuidString,
+                lastRssi: nil,
+                lastSeenAt: 0
+            )
+        }()
+        let billDevices = NearbyDeviceCache.fromBills(store.bills)
+        return NearbyDeviceCache.fallbackDevices(
+            cached: cachedNearby,
+            liveKeys: liveKeys,
+            lastDevice: lastDevice,
+            favorites: homeLayout.favorites,
+            billDevices: billDevices,
+            occupiedKeys: occupiedKeys,
+            sessionSeenKeys: scanner.sessionSeenSNs,
+            inSameRoom: { name in
+                boundRoom.isEmpty || DeviceInfo.inSameRoom(boundKey: boundRoom, deviceName: name)
+            },
+            editing: editing
+        )
     }
 
     /// 余额：真实余额优先（一卡通 > 钱包），否则本地估算
@@ -170,26 +233,45 @@ struct MainScreenView: View {
             // 这样切回首页既不会把已扫到的水表清空闪回，也能在漏扫时自动补扫。
             if !scanner.hasWaterMeters && flow.activeOrder == nil { scanner.start() }
             for device in scanner.devices {
-                if let sn = device.parsedSnCode { await resolveDevice(sn) }
+                if let sn = device.parsedSnCode { await resolveDevice(sn, peripheral: device) }
             }
+            await refreshKnownNearbyDevices()
         }
         .onChange(of: scanner.devices) { list in
             for d in list {
                 guard let sn = d.parsedSnCode else { continue }
-                guard store.deviceInfos[sn] == nil, !resolving.contains(sn) else { continue }
+                if let info = store.deviceInfos[sn] {
+                    scanner.register(info: info, advertisedSN: sn)
+                    recordKnownNearby(info: info, advertisedSN: sn, rssi: d.rssi, uuid: d.id)
+                    continue
+                }
+                guard !resolving.contains(sn) else { continue }
                 resolving.insert(sn)
-                Task { await resolveDevice(sn) }
+                Task { await resolveDevice(sn, peripheral: d) }
             }
+        }
+        .onChange(of: scanner.completedNearbyScan?.id) { _ in
+            Task { await refreshKnownNearbyDevices() }
+        }
+        .onChange(of: store.bills.count) { _ in
+            syncScannerKnownAddresses()
+            Task { await refreshKnownNearbyDevices() }
         }
         .task(id: homeOwner) {
             let owner = homeOwner
             homeLayout = HomeDeviceLayoutStore.read(owner: owner)
             layoutOwner = owner
+            cachedNearby = NearbyDeviceCache.read(owner: owner)
+            nearbyCacheOwner = owner
+            syncScannerKnownAddresses()
+            await refreshKnownNearbyDevices()
         }
         .onChange(of: homeOwner) { _ in
             editing = false
             detailDevice = nil
             deviceDetailTask?.cancel()
+            cachedNearby = []
+            nearbyCacheOwner = ""
         }
         .onDisappear {
             scanner.stop()
@@ -211,6 +293,14 @@ struct MainScreenView: View {
             let active = isDeviceActive(d)
             let owner = flow.isOwnerFor(sn)
             let isBle = d.needsBluetoothControl || Prefs.isBleDevice(sn)
+            let isLiveScanned = scanner.isLiveScanned(sn: sn)
+            // 他人占用（云端或蓝牙），以及未广播的蓝牙表（可能被他人占用），都提供「中断并使用」
+            let canForceStart = (active && !owner) || (isBle && !active && !isLiveScanned)
+            let statusOverride: String? = {
+                if active && !owner { return "他人使用中" }
+                if !active && isBle && !isLiveScanned { return "未检测到广播（可能被占用）" }
+                return nil
+            }()
             DeviceDetailDialogView(
                 device: d,
                 isActive: active,
@@ -222,30 +312,14 @@ struct MainScreenView: View {
                 // 订单号，恢复用水会被挡在用水页之外；云端表也不必先进用水页才能停。
                 // 仅订单归属当前账号时开放，避免关掉别人的用水。
                 onStop: (active && owner) ? {
-                    if isBle, scanner.peripheral(forSn: sn) == nil {
-                        flow.toast = "这台是蓝牙表，需要先扫描到它才能连接关闭"
-                        return
-                    }
-                    Task {
-                        await flow.stopDeviceFromHome(snCode: sn, device: d,
-                                                      peripheral: scanner.peripheral(forSn: sn),
-                                                      central: scanner.manager)
-                    }
+                    Task { await stopDeviceFromDialog(d, isBle: isBle) }
                 } : nil,
                 // 他人占用（云端或蓝牙）都可「中断并使用」，详情弹窗内有二次确认
-                onForceStart: (active && !owner) ? {
-                    if isBle, scanner.peripheral(forSn: sn) == nil {
-                        flow.toast = "需要先扫描到该设备才能通过蓝牙关闭当前用水"
-                        return
-                    }
-                    Task {
-                        await flow.open(device: d, peripheral: scanner.peripheral(forSn: sn),
-                                        central: scanner.manager,
-                                        allowAutoDeduct: true, forceReplace: true)
-                        if flow.activeOrder?.snCode == sn { onResumeOrder() }
-                    }
+                onForceStart: canForceStart ? {
+                    Task { await forceStartDevice(d, isBle: isBle, serverConfirmedOthers: active && !owner) }
                 } : nil,
                 forceStartIsBluetooth: isBle,
+                statusTextOverride: statusOverride,
                 isFavorite: favoriteDevice(d).flatMap { homeLayout.favorite(matching: $0) } != nil,
                 onFavorite: { toggleFavorite(d) }
             )
@@ -371,9 +445,14 @@ struct MainScreenView: View {
             }
         case .nearby:
             let devices = editing ? scanned : filtered
+            let remembered = fallbackNearbyDevices
             if !editing && !boundRoom.isEmpty { boundRoomRow.opacity(opacity) }
             if scanner.isScanning { scanningRow.opacity(opacity) }
-            if devices.isEmpty && !scanner.isScanning { emptyHint.opacity(opacity) }
+            if devices.isEmpty && remembered.isEmpty && !scanner.isScanning { emptyHint.opacity(opacity) }
+            // 先展示已确认被他人占用或上次使用的未广播设备，避免本宿舍设备被隔壁微弱信号挤到后面
+            ForEach(remembered) { item in
+                rememberedDeviceCard(item).opacity(opacity)
+            }
             ForEach(devices, id: \.id) { device in deviceCard(device).opacity(opacity) }
         }
     }
@@ -486,10 +565,14 @@ struct MainScreenView: View {
     }
 
     private var lastDeviceCard: some View {
-        quickDeviceCard(
+        let sn = Prefs.lastDeviceSnCode
+        let occupiedByOthers = !sn.isEmpty && !flow.isOwnerFor(sn)
+        return quickDeviceCard(
             name: Prefs.lastDeviceName.isEmpty ? "热水器" : Prefs.lastDeviceName,
             mac: Prefs.lastDeviceMac,
-            emoji: Prefs.lastDeviceEmoji
+            emoji: Prefs.lastDeviceEmoji,
+            statusBadge: occupiedByOthers ? "他人使用中" : nil,
+            onTapInfo: editing || sn.isEmpty ? nil : { openDetail(sn) }
         ) {
             if editing {
                 HomeFavoriteButton(selected: lastFavorite != nil) {
@@ -500,8 +583,12 @@ struct MainScreenView: View {
                     }
                 }
             } else {
-                Button("开始") {
-                    Task { await startLastDevice() }
+                Button(occupiedByOthers ? "中断" : "开始") {
+                    if occupiedByOthers {
+                        openDetail(sn)
+                    } else {
+                        Task { await startLastDevice() }
+                    }
                 }
                 .buttonStyle(AccentButtonStyle(colors: colors))
             }
@@ -532,9 +619,15 @@ struct MainScreenView: View {
         }
     }
 
-    private func quickDeviceCard<Actions: View>(name: String, mac: String, emoji: String,
-                                                @ViewBuilder actions: () -> Actions) -> some View {
-        HStack(spacing: 14) {
+    private func quickDeviceCard<Actions: View>(
+        name: String,
+        mac: String,
+        emoji: String,
+        statusBadge: String? = nil,
+        onTapInfo: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        let infoContent = HStack(spacing: 14) {
             DeviceGlyph(
                 emoji: emoji,
                 boxSize: 48,
@@ -551,6 +644,11 @@ struct MainScreenView: View {
                     weight: .semibold,
                     color: colors.textPrimary
                 )
+                if let statusBadge, !statusBadge.isEmpty {
+                    Text(statusBadge)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(colors.warning)
+                }
                 TailEllipsisText(
                     text: "MAC: \(mac)",
                     fontSize: 12,
@@ -558,7 +656,14 @@ struct MainScreenView: View {
                 )
             }
             Spacer(minLength: 0)
-
+        }
+        return HStack(spacing: 10) {
+            if let onTapInfo {
+                Button(action: onTapInfo) { infoContent.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+            } else {
+                infoContent
+            }
             actions()
         }
         .padding(16)
@@ -641,10 +746,85 @@ struct MainScreenView: View {
             .frame(width: 36, height: 36)
     }
 
+    @ViewBuilder
+    private func rememberedDeviceCard(_ item: KnownNearbyDevice) -> some View {
+        let info = store.deviceInfos[item.snCode]
+        let sn = info?.snCode ?? item.snCode
+        if editing {
+            rememberedNearbyCard(item, info: info, sn: sn) {
+                if let info {
+                    HomeFavoriteButton(selected: favoriteDevice(info).flatMap { homeLayout.favorite(matching: $0) } != nil) {
+                        toggleFavorite(info)
+                    }
+                } else {
+                    Color.clear.frame(width: 36, height: 36)
+                }
+            }
+        } else {
+            Button { openDetail(sn) } label: {
+                rememberedNearbyCard(item, info: info, sn: sn) { navigationChevron }
+            }
+            .buttonStyle(PressableCardStyle())
+        }
+    }
+
+    private func rememberedNearbyCard<Actions: View>(
+        _ item: KnownNearbyDevice,
+        info: DeviceInfo?,
+        sn: String,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        let occupiedByOthers = !flow.isOwnerFor(sn)
+        let ownActive = flow.restoredOrders.contains { $0.snCode == sn }
+        let statusText: String = {
+            if occupiedByOthers { return "他人使用中 · 点击中断并连接" }
+            if ownActive { return "使用中" }
+            return "未检测到蓝牙广播 · 点击查看或中断"
+        }()
+        let statusColor: Color = (occupiedByOthers || ownActive) ? colors.warning : colors.textSecondary
+
+        return HStack(spacing: 14) {
+            DeviceGlyph(
+                emoji: info?.typeEmoji ?? item.emoji,
+                boxSize: 48,
+                cornerRadius: 14,
+                emojiSize: 22,
+                iconSize: 26,
+                background: info.map { $0.typeColor } ?? DeviceGlyph.background(for: item.emoji)
+            )
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(info?.displayName ?? item.displayName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(colors.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(statusText)
+                    .font(.system(size: 13, weight: occupiedByOthers ? .medium : .regular))
+                    .foregroundStyle(statusColor)
+                    .lineLimit(1)
+                Text("MAC: \(info?.macAddress ?? item.macAddress)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            actions()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .linyuCard(colors)
+    }
+
     private func nearbyCard<Actions: View>(_ d: DiscoveredPeripheral,
                                             @ViewBuilder actions: () -> Actions) -> some View {
         let sn = d.parsedSnCode ?? ""
         let info = store.deviceInfos[sn]
+        let ledgerSN = info?.snCode ?? sn
+        let occupiedByOthers = !ledgerSN.isEmpty && !flow.isOwnerFor(ledgerSN)
         let sigColor: Color = d.rssi >= -70 ? colors.success
             : (d.rssi >= -85 ? colors.warning : colors.danger)
         // ⚠️ 文案照搬 Android `NearbyDevice.signalText`：`"信号强度: $rssi dBm"`
@@ -668,9 +848,20 @@ struct MainScreenView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(sigLabel)
-                    .font(.system(size: 13))
-                    .foregroundStyle(sigColor)
+                HStack(spacing: 6) {
+                    Text(sigLabel)
+                        .font(.system(size: 13))
+                        .foregroundStyle(sigColor)
+                    if occupiedByOthers {
+                        Text("他人使用中")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(colors.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(colors.activeBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                }
                 Text("MAC: \(info?.macAddress ?? sn)")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.textSecondary)
@@ -781,17 +972,83 @@ struct MainScreenView: View {
         defer { refreshing = false }
 
         await store.reload()
+        await refreshKnownNearbyDevices()
+    }
+
+    private func syncScannerKnownAddresses() {
+        var addresses: [String] = []
+        if !Prefs.lastDeviceSnCode.isEmpty { addresses.append(Prefs.lastDeviceSnCode) }
+        if !Prefs.lastDeviceMac.isEmpty { addresses.append(Prefs.lastDeviceMac) }
+        for fav in homeLayout.favorites {
+            addresses.append(fav.snCode)
+            addresses.append(fav.macAddress)
+        }
+        for item in cachedNearby {
+            addresses.append(item.snCode)
+            addresses.append(item.macAddress)
+        }
+        for item in NearbyDeviceCache.fromBills(store.bills) {
+            addresses.append(item.snCode)
+        }
+        scanner.updateKnownAddresses(addresses)
+    }
+
+    private func recordKnownNearby(info: DeviceInfo, advertisedSN: String, rssi: Int?, uuid: UUID?) {
+        let owner = homeOwner
+        guard !owner.isEmpty, nearbyCacheOwner == owner else { return }
+        let sn = info.snCode.flatMap { $0.isEmpty ? nil : $0 } ?? advertisedSN
+        guard !sn.isEmpty else { return }
+        let item = KnownNearbyDevice(
+            snCode: sn,
+            macAddress: info.macAddress ?? advertisedSN,
+            deviceName: info.deviceName ?? "",
+            displayName: info.displayName,
+            emoji: info.typeEmoji,
+            isBle: info.needsBluetoothControl || Prefs.isBleDevice(sn),
+            peripheralUUID: (uuid ?? scanner.peripheralUUID(forSn: sn))?.uuidString,
+            lastRssi: rssi,
+            lastSeenAt: Date().timeIntervalSince1970
+        )
+        cachedNearby = NearbyDeviceCache.record(item, owner: owner)
+        syncScannerKnownAddresses()
+    }
+
+    /// 主动核对未广播的已知设备（含上次使用设备、常用设备、缓存附近设备）的台账与占用态，
+    /// 确保被他人连接停止广播时也能及时展示「他人使用中」并支持一键中断。
+    private func refreshKnownNearbyDevices() async {
+        let generation = session.requestGeneration
+        var targets: [String] = []
+        let lastSn = Prefs.lastDeviceSnCode
+        if !lastSn.isEmpty { targets.append(lastSn) }
+        for item in fallbackNearbyDevices where !targets.contains(item.snCode) {
+            targets.append(item.snCode)
+        }
+        for sn in targets {
+            guard SessionWork.isCurrent(generation), !Task.isCancelled else { return }
+            if store.deviceInfos[sn] == nil {
+                await store.deviceInfo(sn)
+                guard SessionWork.isCurrent(generation), !Task.isCancelled else { return }
+            }
+            if let info = store.deviceInfos[sn] {
+                let ledgerSN = info.snCode ?? sn
+                if let cached = cachedNearby.first(where: { $0.snCode == sn || $0.snCode == ledgerSN }) {
+                    recordKnownNearby(info: info, advertisedSN: sn, rssi: cached.lastRssi, uuid: nil)
+                }
+                await flow.refreshDeviceStatus(ledgerSN)
+            }
+        }
     }
 
     /// 查台账。结果存在 `AppDataStore` 里（跨页面保留），
     /// 所以切走再切回来**不会**再显示一次广播名
-    private func resolveDevice(_ sn: String) async {
+    private func resolveDevice(_ sn: String, peripheral: DiscoveredPeripheral? = nil) async {
         defer { resolving.remove(sn) }
         await store.deviceInfo(sn)
         // 台账拿到之后再问一次「这台有没有订单」——对照 Android `fetchInfo`：
         // 用使用码在键盘上开机后，这里能发现「已经有订单」，首页就会出现使用中卡片
         guard let info = store.deviceInfos[sn] else { return }
         scanner.register(info: info, advertisedSN: sn)
+        recordKnownNearby(info: info, advertisedSN: sn, rssi: peripheral?.rssi, uuid: peripheral?.id)
         if let ledgerSN = info.snCode { await flow.refreshDeviceStatus(ledgerSN) }
     }
 
@@ -834,6 +1091,57 @@ struct MainScreenView: View {
         return flow.restoredOrders.contains { $0.snCode == sn } || !flow.isOwnerFor(sn)
     }
 
+    /// 为蓝牙设备获取外设句柄：先取实时扫描或已保存 UUID 找回的句柄，若仍为空则短扫 4 秒等待广播出现
+    private func acquirePeripheral(forSn sn: String) async -> CBPeripheral? {
+        if let existing = scanner.peripheral(forSn: sn) { return existing }
+        let generation = session.requestGeneration
+        if !scanner.isScanning { scanner.start() }
+        for _ in 0..<20 {
+            guard SessionWork.isCurrent(generation), !Task.isCancelled else { return nil }
+            if let found = scanner.peripheral(forSn: sn) { return found }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return scanner.peripheral(forSn: sn)
+    }
+
+    private func stopDeviceFromDialog(_ device: DeviceInfo, isBle: Bool) async {
+        let sn = device.snCode ?? ""
+        var peripheral = scanner.peripheral(forSn: sn)
+        if isBle && peripheral == nil {
+            peripheral = await acquirePeripheral(forSn: sn)
+            guard peripheral != nil else {
+                flow.toast = "这台是蓝牙表，需要先扫描到它才能连接关闭"
+                return
+            }
+        }
+        await flow.stopDeviceFromHome(snCode: sn, device: device,
+                                      peripheral: peripheral,
+                                      central: scanner.manager)
+    }
+
+    private func forceStartDevice(_ device: DeviceInfo, isBle: Bool, serverConfirmedOthers: Bool) async {
+        let sn = device.snCode ?? ""
+        var peripheral = scanner.peripheral(forSn: sn)
+        if isBle && peripheral == nil {
+            peripheral = await acquirePeripheral(forSn: sn)
+            if peripheral == nil {
+                // 非服务端强制蓝牙表且云端已确认对方订单，退回云端中断尝试
+                if !device.needsBluetoothControl && serverConfirmedOthers {
+                    await flow.open(device: device, peripheral: nil, central: nil,
+                                    allowAutoDeduct: true, forceReplace: true)
+                    if flow.activeOrder?.snCode == sn { onResumeOrder() }
+                    return
+                }
+                flow.toast = "未扫描到该蓝牙设备，对方手机可能正保持蓝牙连接，请待对方断开或靠近后重试"
+                return
+            }
+        }
+        await flow.open(device: device, peripheral: peripheral,
+                        central: scanner.manager,
+                        allowAutoDeduct: true, forceReplace: true)
+        if flow.activeOrder?.snCode == sn { onResumeOrder() }
+    }
+
     /// 详情弹窗里点了「开始使用」
     private func confirmOpen(_ device: DeviceInfo) {
         detailDevice = nil
@@ -855,17 +1163,17 @@ struct MainScreenView: View {
             }
             return
         }
-        let peripheral = scanner.peripheral(forSn: sn)
-        let central = scanner.manager
-
-        if device.needsBluetoothControl || Prefs.isBleDevice(sn) {
-            guard peripheral != nil else {
-                flow.toast = "这台是蓝牙表，需要先扫描到它才能连接"
-                return
-            }
-        }
         Task {
-            await flow.open(device: device, peripheral: peripheral, central: central, allowAutoDeduct: true)
+            let isBle = device.needsBluetoothControl || Prefs.isBleDevice(sn)
+            var peripheral = scanner.peripheral(forSn: sn)
+            if isBle && peripheral == nil {
+                peripheral = await acquirePeripheral(forSn: sn)
+                guard peripheral != nil else {
+                    flow.toast = "这台是蓝牙表，未找到蓝牙信号，请靠近后刷新重试"
+                    return
+                }
+            }
+            await flow.open(device: device, peripheral: peripheral, central: scanner.manager, allowAutoDeduct: true)
             if flow.activeOrder?.snCode == sn { onResumeOrder() }
         }
     }
@@ -873,7 +1181,7 @@ struct MainScreenView: View {
     /// 「上次使用设备」→ 开始。
     ///
     /// ⚠️ 这里**不需要扫描到设备**：普通 4G 表走云端，服务端推给设备就行。
-    /// 蓝牙表需要先扫描到设备，才能获得连接对象。
+    /// 蓝牙表优先复用已记住的外设句柄，找不到再短扫一次。
     private func startLastDevice() async {
         let sn = Prefs.lastDeviceSnCode
         guard !sn.isEmpty else {
@@ -909,8 +1217,8 @@ struct MainScreenView: View {
             return
         }
         if info.needsBluetoothControl || Prefs.isBleDevice(sn) {
-            guard let p = scanner.peripheral(forSn: sn), let central = scanner.manager else {
-                flow.toast = "未找到蓝牙设备，请靠近后刷新"
+            guard let p = await acquirePeripheral(forSn: sn), let central = scanner.manager else {
+                flow.toast = "未找到蓝牙设备，对方可能正保持蓝牙连接或设备较远，请稍后重试"
                 return
             }
             await flow.open(device: info, peripheral: p, central: central, allowAutoDeduct: true)
@@ -931,6 +1239,7 @@ struct MainScreenView: View {
             flow.toast = store.deviceLookupMessages[sn] ?? "未查询到该设备，请检查设备码"
             return
         }
+        recordKnownNearby(info: info, advertisedSN: sn, rssi: -60, uuid: nil)
         detailDevice = info
     }
 }

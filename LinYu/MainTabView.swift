@@ -319,10 +319,10 @@ struct MainTabView: View {
         .task { await store.loadUseCode() }
         .onDisappear {
             store.cancelRequestsIfSessionEnded()
-            if !Session.shared.isLoggedIn { flow.reset(); deduct.reset(); scanner.stop() }
+            if !Session.shared.isLoggedIn { flow.reset(); deduct.reset(); scanner.stop(); scanner.clearSessionHistory() }
         }
         .onChange(of: Session.shared.isLoggedIn) { loggedIn in
-            if !loggedIn { flow.reset(); deduct.reset(); store.cancelRequests(); scanner.stop() }
+            if !loggedIn { flow.reset(); deduct.reset(); store.cancelRequests(); scanner.stop(); scanner.clearSessionHistory() }
         }
         .onChange(of: flow.settlementRevision) { _ in
             widgets.sync(store: store, flow: flow, scanner: scanner, force: true)

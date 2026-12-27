@@ -31,6 +31,30 @@ struct DiscoveredPeripheral: Identifiable, Equatable {
     let serviceData: [String: Data]
     let isConnectable: Bool
     let lastSeen: Date
+    /// 广播厂商数据缺失或改变时，凭本机已记住的 `CBPeripheral.identifier -> snCode` 回退识别
+    let knownSnCode: String?
+
+    init(
+        id: UUID,
+        name: String,
+        rssi: Int,
+        serviceUUIDs: [String],
+        manufacturerData: Data?,
+        serviceData: [String: Data],
+        isConnectable: Bool,
+        lastSeen: Date,
+        knownSnCode: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.rssi = rssi
+        self.serviceUUIDs = serviceUUIDs
+        self.manufacturerData = manufacturerData
+        self.serviceData = serviceData
+        self.isConnectable = isConnectable
+        self.lastSeen = lastSeen
+        self.knownSnCode = knownSnCode
+    }
 
     // MARK: - 识别
 
@@ -67,7 +91,11 @@ struct DiscoveredPeripheral: Identifiable, Equatable {
     /// （29 字节的、6 字节的）也「凑」出了假 snCode，实测 56 台里有 17 个假值。
     /// 宁可解析不出来，也不能给出错的 SN——错 SN 会直接导致查错台账。
     var parsedSnCode: String? {
-        DeviceAddress.advertisedSN(manufacturerData)
+        DeviceAddress.fallbackWaterMeterSN(
+            manufacturerData: manufacturerData,
+            hasWaterMeterName: hasWaterMeterName,
+            hasKlcxkjService: hasKlcxkjService
+        ) ?? knownSnCode
     }
 
     /// 把 snCode 还原成常见 MAC 写法（仅用于展示/对照）
@@ -148,6 +176,7 @@ struct DiscoveredPeripheral: Identifiable, Equatable {
             && lhs.rssi == rhs.rssi
             && lhs.manufacturerData == rhs.manufacturerData
             && lhs.serviceData == rhs.serviceData
+            && lhs.knownSnCode == rhs.knownSnCode
     }
 }
 
@@ -167,6 +196,11 @@ final class BLEScanner: NSObject, ObservableObject {
     @Published private(set) var stateText: String = "未开始"
     @Published private(set) var isScanning: Bool = false
     @Published private(set) var completedNearbyScan: CompletedScan?
+    /// 本次 App 会话中曾发现过的水表 SN 集合（用于设备随后被他人连接停止广播时保持展示）
+    @Published private(set) var sessionSeenSNs: Set<String> = []
+    /// 已知设备 SN（来自账单/缓存/收藏），用于在广播包格式变化时按 6 字节 MAC 兜底识别
+    private var knownAddresses: Set<String> = []
+    private var loggedUnparsedIds: Set<UUID> = []
     /// 累计收到多少次广播回调（用于判断"扫不到"是真没有还是回调没来）
     @Published private(set) var callbackCount: Int = 0
 
@@ -428,24 +462,87 @@ final class BLEScanner: NSObject, ObservableObject {
 
     /// 按 snCode 取扫描时缓存的 `CBPeripheral`。
     ///
-    /// 「上次使用设备」和「扫码绑定」都只有 snCode，但要连蓝牙就必须拿到这个对象
-    /// （iOS 不能像 Android 那样 `getRemoteDevice(mac)` 新建一个）。
+    /// 「上次使用设备」「扫码绑定」和「被他人占用而停止广播的已知设备」都可能不在当前扫描结果中。
+    /// 若本机曾见过该设备，可通过 `retrievePeripherals(withIdentifiers:)` 向 CoreBluetooth 找回句柄，
+    /// 连上后再由 `0x23` 状态帧自报 MAC 核验身份。
     func peripheral(forSn sn: String) -> CBPeripheral? {
         guard !sn.isEmpty else { return nil }
         let key = DeviceAddress.normalize(sn) ?? sn
         guard !confirmedDevices.isAmbiguous(key) else { return nil }
-        if let id = confirmedDevices.peripheralID(for: key) { return peripherals[id] }
+        if let id = confirmedDevices.peripheralID(for: key) {
+            if let p = peripherals[id] { return p }
+            if let retrieved = retrievePeripheral(id: id) { return retrieved }
+        }
         let matches = devices.filter { $0.parsedSnCode == key }
-        guard matches.count == 1, let d = matches.first else { return nil }
-        return peripherals[d.id]
+        if matches.count == 1, let d = matches.first, let p = peripherals[d.id] {
+            return p
+        }
+        if let savedID = BlePeripheralIdentityStore.peripheralID(for: key),
+           let retrieved = retrievePeripheral(id: savedID) {
+            return retrieved
+        }
+        return nil
+    }
+
+    /// 获取该设备在本机记住的 `CBPeripheral.identifier`
+    func peripheralUUID(forSn sn: String) -> UUID? {
+        guard !sn.isEmpty else { return nil }
+        let key = DeviceAddress.normalize(sn) ?? sn
+        guard !confirmedDevices.isAmbiguous(key) else { return nil }
+        if let id = confirmedDevices.peripheralID(for: key) { return id }
+        let matches = devices.filter { $0.parsedSnCode == key }
+        if matches.count == 1, let d = matches.first { return d.id }
+        return BlePeripheralIdentityStore.peripheralID(for: key)
+    }
+
+    /// 该设备在当前扫描结果中是否正在实时广播
+    func isLiveScanned(sn: String) -> Bool {
+        guard !sn.isEmpty else { return false }
+        let key = DeviceAddress.normalize(sn) ?? sn.uppercased()
+        if let id = confirmedDevices.peripheralID(for: key),
+           devices.contains(where: { $0.id == id }) {
+            return true
+        }
+        return devices.contains { device in
+            guard let parsed = device.parsedSnCode else { return false }
+            return parsed == key || parsed.caseInsensitiveCompare(sn) == .orderedSame
+        }
+    }
+
+    private func retrievePeripheral(id: UUID) -> CBPeripheral? {
+        guard let central else { return nil }
+        if let existing = peripherals[id] { return existing }
+        guard let found = central.retrievePeripherals(withIdentifiers: [id]).first else { return nil }
+        peripherals[id] = found
+        return found
+    }
+
+    func updateKnownAddresses(_ addresses: [String]) {
+        var next = Set<String>()
+        for raw in addresses where !raw.isEmpty {
+            if let norm = DeviceAddress.normalize(raw) { next.insert(norm) }
+        }
+        knownAddresses = next
+    }
+
+    func clearSessionHistory() {
+        sessionSeenSNs.removeAll()
+        knownAddresses.removeAll()
+        loggedUnparsedIds.removeAll()
     }
 
     // 服务端确认台账后才建立映射，不凭信号强度或派生地址猜连接目标。
     private var confirmedDevices = ConfirmedDeviceMap()
     func register(info: DeviceInfo, advertisedSN: String) {
         guard let address = DeviceAddress.normalize(advertisedSN) else { return }
+        let aliases = [info.snCode, info.macAddress, info.realMac, advertisedSN].compactMap { $0 }
         for device in devices where device.parsedSnCode == address {
-            confirmedDevices.register([info.snCode, info.macAddress, info.realMac, advertisedSN].compactMap { $0 }, id: device.id)
+            confirmedDevices.register(aliases, id: device.id)
+            BlePeripheralIdentityStore.record(addresses: aliases, peripheralID: device.id)
+        }
+        for alias in aliases where !alias.isEmpty {
+            if let key = DeviceAddress.normalize(alias) { sessionSeenSNs.insert(key) }
+            sessionSeenSNs.insert(alias)
         }
     }
 
@@ -466,6 +563,7 @@ final class BLEScanner: NSObject, ObservableObject {
     func start() {
         devices.removeAll()
         byId.removeAll()
+        loggedUnparsedIds.removeAll()
         callbackCount = 0
 
         guard let central else {
@@ -631,16 +729,52 @@ extension BLEScanner: CBCentralManagerDelegate {
         // RSSI == 127 是 CoreBluetooth 表示"不可用"的约定值
         let rssiValue = RSSI.intValue
         let connectable = (adv[CBAdvertisementDataIsConnectable] as? Bool) ?? false
+        let resolvedName = localName ?? peripheral.name ?? "(无名称)"
+        let hasName = resolvedName.localizedCaseInsensitiveContains("KLCXKJ-Water")
+        let hasSvc = serviceUUIDs.contains { $0.uppercased() == DiscoveredPeripheral.klcxkjServiceUUID }
+        let advSn: String? = {
+            if let direct = DeviceAddress.fallbackWaterMeterSN(
+                manufacturerData: manufacturer,
+                hasWaterMeterName: hasName,
+                hasKlcxkjService: hasSvc
+            ) { return direct }
+            if let matchedMfg = DeviceAddress.matchKnownSN(in: manufacturer, knownHexSNs: knownAddresses) {
+                return matchedMfg
+            }
+            for rawData in serviceDataMap.values {
+                if let matchedSvc = DeviceAddress.matchKnownSN(in: rawData, knownHexSNs: knownAddresses) {
+                    return matchedSvc
+                }
+            }
+            return nil
+        }()
+        let knownSn: String?
+        if let advSn {
+            BlePeripheralIdentityStore.record(addresses: [advSn], peripheralID: peripheral.identifier)
+            sessionSeenSNs.insert(advSn)
+            knownSn = nil
+        } else if let savedSn = BlePeripheralIdentityStore.snCode(for: peripheral.identifier) {
+            sessionSeenSNs.insert(savedSn)
+            knownSn = savedSn
+        } else {
+            knownSn = nil
+            if (hasName || hasSvc) && !loggedUnparsedIds.contains(peripheral.identifier) {
+                loggedUnparsedIds.insert(peripheral.identifier)
+                let mfgHex = manufacturer?.hexSpaced ?? "无"
+                AppLog.shared.i("BLE 未解析水表广播：name=\(resolvedName) rssi=\(rssiValue) conn=\(connectable) svc=\(serviceUUIDs.joined(separator: ",")) mfg=\(mfgHex)")
+            }
+        }
 
         let item = DiscoveredPeripheral(
             id: peripheral.identifier,
-            name: localName ?? peripheral.name ?? "(无名称)",
+            name: resolvedName,
             rssi: rssiValue == 127 ? 0 : rssiValue,
             serviceUUIDs: serviceUUIDs,
             manufacturerData: manufacturer,
             serviceData: serviceDataMap,
             isConnectable: connectable,
-            lastSeen: Date()
+            lastSeen: Date(),
+            knownSnCode: knownSn
         )
 
         byId[item.id] = item

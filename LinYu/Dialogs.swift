@@ -187,6 +187,8 @@ struct DeviceDetailDialogView: View {
     var onForceStart: (() -> Void)? = nil
     /// 中断方式文案区分：蓝牙直连关阀 / 云端请求服务端结束对方会话
     var forceStartIsBluetooth: Bool = true
+    /// 状态文案覆写（例如蓝牙设备当前未广播、可能被他人占用）
+    var statusTextOverride: String? = nil
     let isFavorite: Bool
     let onFavorite: () -> Void
 
@@ -218,7 +220,10 @@ struct DeviceDetailDialogView: View {
                         DetailRowView(label: "SN 码", value: device.snCode ?? "-")
                         DetailRowView(label: "MAC 地址", value: device.macAddress ?? "-")
                         DetailRowView(label: "预扣金额", value: MoneyFormat.withSymbol(device.withholdYuan))
-                        DetailRowView(label: "状态", value: isActive ? "使用中" : "空闲")
+                        DetailRowView(
+                            label: "状态",
+                            value: statusTextOverride ?? (isActive ? (isOwner ? "使用中" : "他人使用中") : "空闲")
+                        )
                         if device.needsBluetoothControl {
                             Text("使用期间请保持蓝牙开启并留在设备附近，以便结束用水。")
                                 .font(.system(size: 13))

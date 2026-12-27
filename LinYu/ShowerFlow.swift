@@ -355,12 +355,15 @@ final class ShowerFlow: ObservableObject {
             guard await autoDeductBeforeOpening(device, snCode: sn), workScope.isCurrent else { return }
         }
 
-        // ① 服务端标记 ② 用户上次确认过这台要蓝牙 ③ 待确认蓝牙会话；绝不把 4G 云端表导向蓝牙强制关阀
+        // ① 服务端标记 ② 用户上次确认过这台要蓝牙 ③ 待确认蓝牙会话；绝不把 4G 云端表导向蓝牙强制关阀。
+        // 若非服务端强制蓝牙表且云端已确认他人占用、本地又暂无蓝牙外设句柄，优先走云端中断。
         let authOwner = ProjectAuthContext.owner(userId: Session.shared.userId, projectId: Session.shared.projectId,
                                                   accountId: Session.shared.accountId)
         let awaitingConfirmation = BleRecoveryStore.candidate(owner: AppNotifications.accountKey, authOwner: authOwner,
                                                                snCode: sn) != nil
-        if device.needsBluetoothControl || Prefs.isBleDevice(sn) || awaitingConfirmation {
+        let canFallbackToCloudInterrupt = forceReplace && !device.needsBluetoothControl && !awaitingConfirmation
+            && peripheral == nil && !isOwnerFor(sn)
+        if !canFallbackToCloudInterrupt && (device.needsBluetoothControl || Prefs.isBleDevice(sn) || awaitingConfirmation) {
             await openBle(device, peripheral: peripheral, central: central,
                           allowNewOrder: allowNewOrder, forceReplace: forceReplace)
         } else if forceReplace {
@@ -635,11 +638,15 @@ final class ShowerFlow: ObservableObject {
         AppLog.shared.i("=== 蓝牙开阀 \(device.displayName)（sn=\(sn)）===")
 
         // 1. 连接
-        openingText = "正在连接设备…"
+        openingText = forceReplace ? "正在尝试连接设备并结束对方会话…" : "正在连接设备…"
         confirmedBleStart = nil
         guard await ble.connect(peripheral: peripheral, using: central) else {
             connectedBleSn = nil
-            errorMessage = ble.statusText
+            if forceReplace && ble.statusText.contains("超时") {
+                errorMessage = "蓝牙连接超时：对方手机可能正保持着蓝牙连接，单连接蓝牙表需等对方断开连接后才能连入，请稍后重试"
+            } else {
+                errorMessage = ble.statusText
+            }
             return
         }
         connectedBleSn = sn
@@ -1855,6 +1862,20 @@ final class ShowerFlow: ObservableObject {
         Prefs.lastDeviceProjectId = project.projectId
         Prefs.lastDeviceProjectAccountId = project.accountId
         Prefs.lastDeviceWithholdMoney = preDeduct
+        if let sn = device.snCode, !sn.isEmpty, !project.owner.isEmpty {
+            let item = KnownNearbyDevice(
+                snCode: sn,
+                macAddress: device.macAddress ?? sn,
+                deviceName: device.deviceName ?? "",
+                displayName: device.displayName,
+                emoji: device.typeEmoji,
+                isBle: device.needsBluetoothControl || Prefs.isBleDevice(sn),
+                peripheralUUID: BlePeripheralIdentityStore.peripheralID(for: sn)?.uuidString,
+                lastRssi: -60,
+                lastSeenAt: Date().timeIntervalSince1970
+            )
+            NearbyDeviceCache.record(item, owner: project.owner)
+        }
     }
 
     /// 从首页「使用中的设备」卡片恢复订单 —— 对照 Android `restoreShowerScreen`。

@@ -41,6 +41,7 @@ jobs:
             Tests/SharedStoreSessionRegression.swift \
             LinYu/UserCardLayout.swift Tests/UserCardLayoutRegression.swift \
             LinYu/HomeDeviceLayout.swift Tests/HomeDeviceLayoutRegression.swift \
+            LinYu/NearbyDeviceCache.swift Tests/NearbyDeviceCacheRegression.swift \
             LinYu/BleCallbackGuard.swift Tests/BleCallbackRegression.swift \
             LinYu/BleReplyBuffer.swift Tests/BleReplyBufferRegression.swift \
             LinYu/BleSettlementCleanup.swift LinYu/KlcxkjCrypto.swift Tests/BleSettlementRegression.swift \
