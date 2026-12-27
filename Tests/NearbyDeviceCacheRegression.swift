@@ -34,7 +34,7 @@ enum NearbyDeviceCacheRegression {
             emoji: "🚿",
             isBle: false,
             peripheralUUID: uuid118.uuidString,
-            lastRssi: -62,
+            lastRssi: -88,
             lastSeenAt: now - 60
         )
         let weakNeighbor120 = KnownNearbyDevice(
@@ -79,7 +79,7 @@ enum NearbyDeviceCacheRegression {
         check(cached.count == 2 && !cached.contains(where: { $0.snCode == "AABBCCDDEEFF" }),
               "缓存自动清理超期设备并去重保留有效条目")
         check(cached.first?.snCode == "C47F0E1C711A" && cached.first?.peripheralUUID == uuid118.uuidString &&
-              cached.first?.lastRssi == -62 && cached.first?.isBle == true,
+              cached.first?.lastRssi == -88 && cached.first?.isBle == true,
               "合并更新保留原有外设 UUID 与信号强度")
         check(NearbyDeviceCache.read(owner: "u2:p1:a2", defaults: defaults).isEmpty,
               "不同账号的附近设备缓存完全隔离")
@@ -98,6 +98,21 @@ enum NearbyDeviceCacheRegression {
         )
         check(fallback1.map(\.snCode) == ["C47F0E1C711A"],
               "实时仅扫到 120 时召回未广播的 118 且不重复展示 120")
+
+        // 仅凭缓存且无上次设备/占用态时，-88 dBm(118) 仍保留，-97 dBm(120) 不占位
+        let fallbackByRssi = NearbyDeviceCache.fallbackDevices(
+            cached: cached,
+            liveKeys: [],
+            lastDevice: nil,
+            favorites: [],
+            occupiedKeys: [],
+            sessionSeenKeys: [],
+            inSameRoom: { _ in true },
+            editing: false,
+            now: now
+        )
+        check(fallbackByRssi.map(\.snCode) == ["C47F0E1C711A"],
+              "浴室 -88 dBm 设备跨重启仍由缓存召回，隔壁 -97 dBm 不占位")
 
         // 118 若已实时扫到，则不在兜底列表中重复出现
         let fallback2 = NearbyDeviceCache.fallbackDevices(

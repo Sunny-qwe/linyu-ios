@@ -30,8 +30,8 @@ enum NearbyDeviceCache {
     static let maxEntries = 16
     static let retentionSeconds: TimeInterval = 14 * 24 * 3600
     static let strongSignalRetentionSeconds: TimeInterval = 7 * 24 * 3600
-    /// 房间内/近距离设备信号阈值；-97 dBm 这类隔墙设备若不再广播，不长期占位。
-    static let strongSignalThreshold = -85
+    /// 房间内/浴室设备信号阈值（实测隔一堵卫生间门约 -88 dBm）；-95/-97 dBm 这类隔壁宿舍设备若不再广播，不长期占位。
+    static let strongSignalThreshold = -90
 
     static func read(owner: String, defaults: UserDefaults = .standard) -> [KnownNearbyDevice] {
         guard !owner.isEmpty, let data = defaults.data(forKey: key(owner)),
