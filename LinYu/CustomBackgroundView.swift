@@ -9,6 +9,7 @@ struct BackgroundOptions: Codable {
     var opacity = 1.0
     var blur = 0.0
     var brightness = 1.0
+    var themeColorArgb: Int? = nil
 }
 
 @MainActor
@@ -16,14 +17,20 @@ final class BackgroundStore: ObservableObject {
     static let shared = BackgroundStore()
     @Published private var images: [BackgroundScope: UIImage] = [:]
     @Published private var options: [BackgroundScope: BackgroundOptions] = [:]
-    private var accents: [BackgroundScope: UIColor] = [:]
+    @Published private var accents: [BackgroundScope: UIColor] = [:]
+    private var palettes: [BackgroundScope: [Int]] = [:]
     private var dirtyScopes: Set<BackgroundScope> = []
     private init() {
         for scope in BackgroundScope.allCases {
             images[scope] = UIImage(contentsOfFile: Self.url(scope).path)
-            if let image = images[scope] { accents[scope] = Self.extractThemeColor(image) }
             if let data = UserDefaults.standard.data(forKey: "background.\(scope.rawValue)"),
                let value = try? JSONDecoder().decode(BackgroundOptions.self, from: data) { options[scope] = value }
+            if scope == .home, let image = images[scope] {
+                let cols = Self.extractThemeColors(image)
+                palettes[scope] = cols
+                let chosen = options[scope]?.themeColorArgb ?? cols.first
+                accents[scope] = chosen.map(Self.uiColor(fromArgb:))
+            }
         }
     }
     private static func url(_ scope: BackgroundScope) -> URL {
@@ -32,6 +39,22 @@ final class BackgroundStore: ObservableObject {
     }
     func image(_ scope: BackgroundScope) -> UIImage? { images[scope] }
     func themeColor(_ scope: BackgroundScope) -> Color? { accents[scope].map { Color(uiColor: $0) } }
+    func themeColors(_ scope: BackgroundScope) -> [Int] { palettes[scope] ?? [] }
+    func selectedThemeColorArgb(_ scope: BackgroundScope) -> Int? {
+        guard scope == .home, images[.home] != nil else { return nil }
+        return options[.home]?.themeColorArgb ?? palettes[.home]?.first
+    }
+    func selectThemeColor(_ scope: BackgroundScope, argb: Int) {
+        guard scope == .home else { return }
+        accents[.home] = Self.uiColor(fromArgb: argb)
+        var opts = settings(.home)
+        opts.themeColorArgb = argb
+        update(.home, opts)
+    }
+    private static func uiColor(fromArgb argb: Int) -> UIColor {
+        let c = BackgroundThemePalette.rgbComponents(of: argb)
+        return UIColor(red: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: 1)
+    }
     /// 强调色覆盖 —— 对照 Android `LinYuThemeSpecific`：
     ///
     /// ```
@@ -48,20 +71,9 @@ final class BackgroundStore: ObservableObject {
         result.accent = Color(uiColor: color)
         return result
     }
-    /// 从背景图提取「UI 可用的主题色」—— 逐行对照 Android `BackgroundManager.extractThemeColor`。
-    ///
-    /// 做法：
-    /// 1. 缩到 **48×48**
-    /// 2. 每个通道按 **32 一档**量化后统计出现次数（相当于简易调色板）
-    /// 3. 过滤掉过暗(V≤0.20)、过亮(V≥0.95)、过灰(S≤0.15)的颜色
-    /// 4. 取**占比最高**的那一档
-    /// 5. 把饱和度夹到 0.35~0.75、亮度夹到 0.45~0.85
-    ///
-    /// ⚠️ 以前这里用 `CIAreaAverage` 取平均色 —— 那是**所有像素的平均**，
-    /// 结果几乎总是灰白/土色，跟图上看着最显眼的颜色对不上，
-    /// 所以界面上显示的主题色和用户预期的完全不是一回事。
-    private static func extractThemeColor(_ image: UIImage) -> UIColor? {
-        guard let cg = image.cgImage else { return nil }
+    /// 从背景图提取占比最高的若干「UI 可用的主题色」（复用纯 Foundation [BackgroundThemePalette]）。
+    private static func extractThemeColors(_ image: UIImage) -> [Int] {
+        guard let cg = image.cgImage else { return [] }
 
         let side = 48
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
@@ -74,52 +86,10 @@ final class BackgroundStore: ObservableObject {
                 space: space,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               )
-        else { return nil }
+        else { return [] }
         ctx.interpolationQuality = .medium
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
-
-        // ① 量化统计
-        var counts: [Int: Int] = [:]
-        counts.reserveCapacity(256)
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let r = (Int(pixels[i]) / 32) * 32
-            let g = (Int(pixels[i + 1]) / 32) * 32
-            let b = (Int(pixels[i + 2]) / 32) * 32
-            let key = (r << 16) | (g << 8) | b
-            counts[key, default: 0] += 1
-        }
-
-        // ② 过滤 + 取占比最高
-        var best: (key: Int, count: Int)?
-        for (key, count) in counts {
-            let color = UIColor(
-                red: CGFloat((key >> 16) & 0xFF) / 255.0,
-                green: CGFloat((key >> 8) & 0xFF) / 255.0,
-                blue: CGFloat(key & 0xFF) / 255.0,
-                alpha: 1
-            )
-            var h: CGFloat = 0, sat: CGFloat = 0, val: CGFloat = 0, a: CGFloat = 0
-            color.getHue(&h, saturation: &sat, brightness: &val, alpha: &a)
-            guard sat > 0.15, val > 0.20, val < 0.95 else { continue }
-            if best == nil || count > best!.count { best = (key, count) }
-        }
-        guard let picked = best?.key else { return nil }
-
-        // ③ 夹到「适合 UI」的饱和度 / 亮度
-        var h: CGFloat = 0, sat: CGFloat = 0, val: CGFloat = 0, a: CGFloat = 0
-        UIColor(
-            red: CGFloat((picked >> 16) & 0xFF) / 255.0,
-            green: CGFloat((picked >> 8) & 0xFF) / 255.0,
-            blue: CGFloat(picked & 0xFF) / 255.0,
-            alpha: 1
-        ).getHue(&h, saturation: &sat, brightness: &val, alpha: &a)
-
-        return UIColor(
-            hue: h,
-            saturation: min(max(sat, 0.35), 0.75),
-            brightness: min(max(val, 0.45), 0.85),
-            alpha: 1
-        )
+        return BackgroundThemePalette.extractColors(fromRGBA: pixels, maxColors: BackgroundThemePalette.maxColors)
     }
 
     func settings(_ scope: BackgroundScope) -> BackgroundOptions { options[scope] ?? BackgroundOptions() }
@@ -152,16 +122,25 @@ final class BackgroundStore: ObservableObject {
         let url = Self.url(scope)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try jpeg.write(to: url, options: .atomic)
-        accents[scope] = Self.extractThemeColor(resized)
         images[scope] = resized
         // 换图后把三个效果参数复位成默认值。
         // 对照 Android：否则会沿用上一张图调过的参数，新图看着「莫名其妙变暗/变糊」。
-        update(scope, BackgroundOptions())
+        if scope == .home {
+            let cols = Self.extractThemeColors(resized)
+            palettes[.home] = cols
+            accents[.home] = cols.first.map(Self.uiColor(fromArgb:))
+            update(.home, BackgroundOptions(themeColorArgb: cols.first))
+        } else {
+            palettes[.shower] = nil
+            accents[.shower] = nil
+            update(.shower, BackgroundOptions())
+        }
     }
     func reset(_ scope: BackgroundScope) throws {
         let url = Self.url(scope)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         accents[scope] = nil
+        palettes[scope] = nil
         images[scope] = nil
         options[scope] = nil
         dirtyScopes.remove(scope)
@@ -235,6 +214,8 @@ struct CustomBackgroundView: View {
     /// 恢复默认的确认弹窗 —— 用应用内居中卡片，**不用系统 `.alert`**
     /// （Android 用的是 Material3 `AlertDialog`，样式与这里一致）
     @State private var resetConfirm = false
+    /// 触发恢复默认弹窗时快照的目标作用域，避免弹窗期间切换页签串套
+    @State private var resetScope: BackgroundScope = .home
     @State private var errorText: String?
 
     var body: some View {
@@ -294,40 +275,48 @@ struct CustomBackgroundView: View {
 
                     // 效果调节（有背景时才显示）
                     if backgrounds.image(scope) != nil {
-                        // 自动提取的主题色
-                        HStack(spacing: 0) {
-                            Text("主题色")
-                                .font(.system(size: 13))
-                                .foregroundStyle(colors.textSecondary)
-                            Circle()
-                                .fill(backgrounds.themeColor(scope) ?? colors.accent)
-                                .frame(width: 20, height: 20)
-                                .padding(.leading, 10)
-                                .padding(.trailing, 8)
-                                .accessibilityLabel("图片主题色")
-                            Text(backgrounds.themeColor(scope) == nil ? "使用默认强调色" : "已根据图片自动提取")
-                                .font(.system(size: 12))
-                                .foregroundStyle(colors.textSecondary)
+                        // 自动提取的主题色（仅主页生效，单行右侧展示可点选色块）
+                        if scope == .home {
+                            let extracted = backgrounds.themeColors(.home)
+                            let selected = backgrounds.selectedThemeColorArgb(.home)
+                            let palette = (selected != nil && !extracted.contains(selected!))
+                                ? [selected!] + extracted
+                                : extracted
+                            if !palette.isEmpty {
+                                HStack(spacing: 12) {
+                                    Text("主题色")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(colors.textSecondary)
+                                        .fixedSize()
+                                    Spacer(minLength: 0)
+                                    ViewThatFits(in: .horizontal) {
+                                        themeColorSwatches(palette: palette, selected: selected)
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            themeColorSwatches(palette: palette, selected: selected)
+                                        }
+                                    }
+                                }
+                                .padding(.top, 20)
+                                .padding(.bottom, 10)
+                            }
                         }
-                        .padding(.top, 20)
-                        .padding(.bottom, 8)
 
                         adjustment("透明度", keyPath: \.opacity, range: 0.2 ... 1, percentage: true)
                         adjustment("模糊度", keyPath: \.blur, range: 0 ... 20, percentage: false)
                         adjustment("亮度", keyPath: \.brightness, range: 0.4 ... 1.5, percentage: true)
                     }
 
-                    // 恢复默认（OutlinedButton）
-                    Button { resetConfirm = true } label: {
+                    // 恢复默认（实心危险按钮，对照 Android）
+                    Button {
+                        resetScope = scope
+                        resetConfirm = true
+                    } label: {
                         Text("恢复默认背景（仅当前页面）")
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(colors.danger)
+                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(colors.danger.opacity(0.5), lineWidth: 1)
-                            )
+                            .background(colors.danger, in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
                     .disabled(loading)
@@ -361,8 +350,9 @@ struct CustomBackgroundView: View {
                     } actions: {
                         DialogTextButton(title: "取消", color: colors.accent) { resetConfirm = false }
                         DialogFilledButton(title: "恢复默认", color: colors.danger) {
+                            let target = resetScope
                             resetConfirm = false
-                            do { try backgrounds.reset(scope) } catch { errorText = LoginFeedback.message(error, fallback: "恢复默认背景失败，请重试") }
+                            do { try backgrounds.reset(target) } catch { errorText = LoginFeedback.message(error, fallback: "恢复默认背景失败，请重试") }
                         }
                     }
                 }
@@ -392,6 +382,41 @@ struct CustomBackgroundView: View {
                 try backgrounds.save(data, scope: destination)
             } catch {
                 if !Task.isCancelled { errorText = "图片加载失败，请重试" }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func themeColorSwatches(palette: [Int], selected: Int?) -> some View {
+        HStack(spacing: 10) {
+            ForEach(palette, id: \.self) { argb in
+                let isSelected = selected == argb
+                let rgb = BackgroundThemePalette.rgbComponents(of: argb)
+                Button {
+                    backgrounds.selectThemeColor(.home, argb: argb)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color(red: rgb.r, green: rgb.g, blue: rgb.b))
+                            .padding(3)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 30, height: 30)
+                    .overlay(
+                        Circle().strokeBorder(
+                            isSelected ? colors.textPrimary : colors.border,
+                            lineWidth: isSelected ? 2 : 1
+                        )
+                    )
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("主题色选项")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
     }
@@ -430,8 +455,13 @@ struct CustomBackgroundView: View {
                         base.opacity(settings.opacity)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("示例卡片").font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(colors.textPrimary)
+                        HStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(colors.accent)
+                                .frame(width: 4, height: 14)
+                            Text("示例卡片").font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(colors.textPrimary)
+                        }
                         Text("文字在背景上的可读性效果").font(.system(size: 12))
                             .foregroundStyle(colors.textSecondary)
                     }

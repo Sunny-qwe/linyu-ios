@@ -2,8 +2,13 @@ import SwiftUI
 
 struct LogView: View {
     let onBack: () -> Void
-    @ObservedObject private var log = AppLog.shared
+    private let log = AppLog.shared
     @Environment(\.appColors) private var colors
+    @State private var entries: [String] = []
+    @State private var loading = true
+    @State private var clearing = false
+    @State private var exporting = false
+    @State private var actionTask: Task<Void, Never>?
     @State private var filter: Filter = .all
     @State private var searchText = ""
     private struct Export: Identifiable {
@@ -17,21 +22,20 @@ struct LogView: View {
         case all = "全部", warn = "警告", error = "错误"
     }
 
-    private var visible: [LogLine] {
+    private var visible: [String] {
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return log.lines.filter { line in
-            let matchesLevel = filter == .all || (filter == .warn && line.level == .warn)
-                || (filter == .error && line.level == .error)
-            return matchesLevel && (keyword.isEmpty
-                || line.message.localizedCaseInsensitiveContains(keyword)
-                || (line.detail ?? "").localizedCaseInsensitiveContains(keyword))
+        return entries.filter { line in
+            let matchesLevel = filter == .all
+                || (filter == .warn && line.contains("] [W] "))
+                || (filter == .error && line.contains("] [E] "))
+            return matchesLevel && (keyword.isEmpty || line.localizedCaseInsensitiveContains(keyword))
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("运行日志 (\(log.lines.count))")
+                Text("运行日志 (\(entries.count))")
                     .font(.system(size: 16, weight: .bold)).foregroundStyle(colors.textPrimary)
                 Spacer()
                 Button(action: onBack) {
@@ -69,15 +73,18 @@ struct LogView: View {
             .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
             .background(colors.surfaceVariant).clipShape(RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal, 14).padding(.vertical, 8)
-            if visible.isEmpty {
-                Text(log.lines.isEmpty ? "暂无日志" : "暂无匹配日志")
+            if loading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visible.isEmpty {
+                Text(entries.isEmpty ? "暂无日志" : "暂无匹配日志")
                     .font(.system(size: 14)).foregroundStyle(colors.textSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(visible) { line in
-                            Text(formatted(line)).font(.system(size: 10, design: .monospaced))
+                        ForEach(Array(visible.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(colors.textPrimary)
                                 .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
@@ -86,14 +93,27 @@ struct LogView: View {
             }
             Divider().overlay(colors.border)
             HStack(spacing: 12) {
-                Button { log.clear() } label: {
+                Button {
+                    guard !loading, !clearing, !exporting else { return }
+                    clearing = true
+                    actionTask = Task {
+                        defer { clearing = false }
+                        await log.clearAsync()
+                        guard !Task.isCancelled else { return }
+                        entries = []
+                        exportFailed = false
+                    }
+                } label: {
                     Text("清空").font(.system(size: 14)).foregroundStyle(colors.accent)
                         .frame(maxWidth: .infinity).frame(height: 44)
                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(colors.border))
                 }
+                .disabled(loading || clearing || exporting)
                 Button { exportLog() } label: {
-                    Text("导出/分享").font(.system(size: 14)).frame(maxWidth: .infinity)
-                }.buttonStyle(AccentButtonStyle(colors: colors, radius: 12, height: 44))
+                    Text(exporting ? "导出中…" : "导出/分享").font(.system(size: 14)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AccentButtonStyle(colors: colors, radius: 12, height: 44))
+                .disabled(loading || clearing || exporting)
             }.padding(16)
             if exportFailed {
                 Text("导出日志失败，请重试").font(.system(size: 12))
@@ -102,20 +122,31 @@ struct LogView: View {
         }
         // 整屏不透明底（对照 Android `Surface(fillMaxSize, SolidSurface)`）
         .background(colors.solidSurface.ignoresSafeArea())
+        .task {
+            let loaded = await log.loadRecentLines()
+            entries = loaded
+            loading = false
+        }
+        .onDisappear { actionTask?.cancel() }
         .sheet(item: $export) { item in
             ShareSheet(items: [item.url])
         }
     }
 
-    private func formatted(_ line: LogLine) -> String {
-        var text = "[\(line.timeText)] [\(line.level.rawValue)] \(line.message)"
-        if let detail = line.detail, !detail.isEmpty { text += "\n  " + detail }
-        return text
-    }
-
     private func exportLog() {
-        guard let url = log.exportFile() else { exportFailed = true; return }
-        exportFailed = false
-        export = Export(url: url)
+        guard !loading, !clearing, !exporting else { return }
+        exporting = true
+        actionTask = Task {
+            defer { exporting = false }
+            guard let result = await log.prepareExport() else {
+                guard !Task.isCancelled else { return }
+                exportFailed = true
+                return
+            }
+            guard !Task.isCancelled else { return }
+            entries = result.lines
+            exportFailed = false
+            export = Export(url: result.url)
+        }
     }
 }

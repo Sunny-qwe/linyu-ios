@@ -11,7 +11,9 @@ import Foundation
         let notes = UserReleaseNotes.parse(doc)
         check(notes.count >= 17 && notes.last?.version == "v1.0", "完整读取全部已发布历史版本，不受 Release 十条限制")
         let latest = notes.first
-        check(latest?.version == "v3.2.7" && latest?.date == "2026-12-22" && latest?.items.count == 5, "3.2.7 完整保留五条最新更新日志（合并上游 3.2.3）")
+        check(latest?.version == "v3.2.8" && latest?.date == "2026-12-31" && latest?.items.count == 4, "3.2.8 完整保留四条最新更新日志（合并上游 3.2.4）")
+        let v327 = notes.first { $0.version == "v3.2.7" }
+        check(v327?.date == "2026-12-22" && v327?.items.count == 5, "3.2.7 完整保留五条历史更新日志")
         let v326 = notes.first { $0.version == "v3.2.6" }
         check(v326?.date == "2026-12-21" && v326?.items.count == 3, "3.2.6 完整保留三条历史更新日志")
         let v325 = notes.first { $0.version == "v3.2.5" }
@@ -25,8 +27,8 @@ import Foundation
         check(!notes.flatMap(\.items).contains { $0.contains("后台用水监控") || $0.contains("单格开关") }, "iOS 不展示 Android 专属能力")
         let android = UserReleaseNotes.parse(doc, platform: "Android")
         check(android.count >= 17 && android.flatMap(\.items).contains { $0.contains("后台用水监控") }, "Android 日志保留平台专属能力")
-        check(android.first?.version == "v3.2.7" && android.first?.items.count == 4 && android.first?.items == Array((latest?.items ?? []).prefix(4)), "3.2.7 双端展示同样的四条共用更新")
-        check(latest?.items.last?.contains("灵动岛") == true && !(android.first?.items.contains { $0.contains("灵动岛") } ?? false), "3.2.7 灵动岛条目仅在 iOS 展示")
+        check(android.first?.version == "v3.2.8" && android.first?.items.count == 7 && Array((android.first?.items ?? []).prefix(3)) == Array((latest?.items ?? []).prefix(3)), "3.2.8 Android 包含三条共用与四条专属更新")
+        check(v327?.items.last?.contains("灵动岛") == true && !(android.first?.items.contains { $0.contains("灵动岛") } ?? false), "3.2.7 灵动岛条目仅在 iOS 展示")
         check(!android.contains { $0.version == "v3.2.6" }, "3.2.6 为 iOS 专属条目")
         check(android.first { $0.version == "v3.2.5" }?.items == v325?.items, "3.2.5 双端展示同样的三条更新")
         check(android.first { $0.version == "v3.2.1" }?.items == v321?.items, "3.2.1 双端展示同样的七条更新")
