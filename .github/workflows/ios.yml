@@ -37,7 +37,7 @@ jobs:
             LinYu/DeviceAddress.swift Tests/DeviceAddressRegression.swift \
             LinYu/SessionWork.swift LinYu/RecoveryArchive.swift LinYu/DeductService.swift Tests/SessionIsolationRegression.swift \
             LinYu/BillHistoryCache.swift LinYu/BleRecoveryStore.swift LinYu/SettlementNoticePolicy.swift \
-            LinYu/LogRedactor.swift Tests/ParityFinishRegression.swift \
+            LinYu/LogRedactor.swift LinYu/BackgroundThemePalette.swift Tests/ParityFinishRegression.swift \
             Tests/SharedStoreSessionRegression.swift \
             LinYu/UserCardLayout.swift Tests/UserCardLayoutRegression.swift \
             LinYu/HomeDeviceLayout.swift Tests/HomeDeviceLayoutRegression.swift \
