@@ -131,7 +131,7 @@ enum ParityFinishRegression {
         appendColor(40, 110, 215, count: 20)
         appendColor(220, 120, 40, count: 10)
         let dedup = BackgroundThemePalette.extractColors(fromRGBA: closeShades, maxColors: 5)
-        let second = dedup.count >= 2 ? BackgroundThemePalette.rgbComponents(of: dedup[1]) : (0, 0, 0)
+        let second = dedup.count >= 2 ? BackgroundThemePalette.rgbComponents(of: dedup[1]) : (r: 0.0, g: 0.0, b: 0.0)
         check(dedup.count >= 2 && second.r > second.b, "相近色相去重后保留次主色")
     }
 }
