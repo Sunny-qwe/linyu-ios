@@ -92,5 +92,46 @@ enum ParityFinishRegression {
         let singleLine = Data("无换行单行数据".utf8)
         check(LogRedactor.alignTailAfterNewline(singleLine) == singleLine,
               "无换行符时不清空日志")
+
+        let coordMasked = LogRedactor.mask(#"{"coordinates":"119.64,29.06","snCode":"SN1"} coordinates=119.64,29.06 project=123 studentName=John Smith errorCode=0"#)
+        check(!coordMasked.contains("119.64") && !coordMasked.contains("29.06") &&
+              !coordMasked.contains("John") && !coordMasked.contains("Smith") &&
+              coordMasked.contains("SN1") && coordMasked.contains("project=123") && coordMasked.contains("errorCode=0"),
+              "日志脱敏完整遮盖坐标和带空格姓名且不误吞后续字段")
+
+        let tailURL = FileManager.default.temporaryDirectory.appendingPathComponent("linyu-tail-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: tailURL) }
+        var tailLinesContent = (1...200).map { "[10-26 10:00:00.001] [I] line-\($0)" }.joined(separator: "\n") + "\n"
+        tailLinesContent += (1...50).map { "  resp: legacy-noise-\($0)" }.joined(separator: "\n") + "\n"
+        try? tailLinesContent.write(to: tailURL, atomically: true, encoding: .utf8)
+        let tailRead = LogRedactor.readTailLines(from: tailURL, limit: 3)
+        check(tailRead == LogRedactor.exportLines(tailLinesContent, limit: 3) &&
+              tailRead == [
+                  "[10-26 10:00:00.001] [I] line-198",
+                  "[10-26 10:00:00.001] [I] line-199",
+                  "[10-26 10:00:00.001] [I] line-200",
+              ], "readTailLines 跳过尾部噪声行并与 exportLines 一致")
+
+        var rgba: [UInt8] = []
+        func appendColor(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255, count: Int) {
+            for _ in 0..<count { rgba.append(contentsOf: [r, g, b, a]) }
+        }
+        appendColor(220, 40, 40, count: 50)
+        appendColor(40, 80, 220, count: 30)
+        appendColor(40, 190, 80, count: 15)
+        appendColor(220, 200, 40, count: 5)
+        let palette = BackgroundThemePalette.extractColors(fromRGBA: rgba, maxColors: 5)
+        check(palette.count == 4, "多主题色按主色提取出 4 个高区分度颜色")
+        let filteredOut: [UInt8] = [0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255, 220, 40, 40, 0]
+        check(BackgroundThemePalette.extractColors(fromRGBA: filteredOut).isEmpty, "黑白灰与透明像素被过滤")
+        check(BackgroundThemePalette.extractColors(fromRGBA: []).isEmpty, "空像素返回空调色板")
+        var closeShades: [UInt8] = []
+        appendColor(30, 100, 220, count: 30)
+        appendColor(35, 105, 225, count: 25)
+        appendColor(40, 110, 215, count: 20)
+        appendColor(220, 120, 40, count: 10)
+        let dedup = BackgroundThemePalette.extractColors(fromRGBA: closeShades, maxColors: 5)
+        let second = dedup.count >= 2 ? BackgroundThemePalette.rgbComponents(of: dedup[1]) : (0, 0, 0)
+        check(dedup.count >= 2 && second.r > second.b, "相近色相去重后保留次主色")
     }
 }

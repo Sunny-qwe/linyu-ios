@@ -133,7 +133,68 @@ final class AppLog: ObservableObject {
 
     // MARK: - 导出
 
-    /// 对照 Android exportLogs：优先导出文件末尾 500 行，取不到再用内存。
+    static let exportLimit = 500
+
+    struct ExportResult {
+        let url: URL
+        let lines: [String]
+    }
+
+    private func memoryFallbackText() -> String {
+        lines.map { line in
+            var text = "[\(line.timeText)] [\(line.level.rawValue)] \(line.message)"
+            if let detail = line.detail, !detail.isEmpty {
+                text += "\n  " + detail.replacingOccurrences(of: "\n", with: "\n  ")
+            }
+            return text
+        }.joined(separator: "\n")
+    }
+
+    /// 异步读取「运行日志弹窗」与「导出分享」共用的最近 [limit] 条日志（不阻塞主线程）。
+    func loadRecentLines(limit: Int = AppLog.exportLimit) async -> [String] {
+        guard limit > 0 else { return [] }
+        let fallback = await MainActor.run { self.memoryFallbackText() }
+        let url = fileURL
+        return await withCheckedContinuation { cont in
+            queue.async {
+                var recent = LogRedactor.readTailLines(from: url, limit: limit)
+                if recent.isEmpty {
+                    recent = LogRedactor.exportLines(fallback, limit: limit)
+                }
+                cont.resume(returning: recent)
+            }
+        }
+    }
+
+    /// 异步生成导出文件并返回实际写入的日志行，确保弹窗展示与导出内容逐行一致。
+    func prepareExport(note: String? = nil) async -> ExportResult? {
+        let recent = await loadRecentLines(limit: Self.exportLimit)
+        guard !recent.isEmpty else {
+            await MainActor.run { self.w("没有可导出的日志") }
+            return nil
+        }
+        let headerText = await MainActor.run { self.header(note: note.map(Self.mask)) }
+        let text = headerText + "\n" + recent.joined(separator: "\n") + "\n"
+
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "linyu-log-\(f.string(from: Date())).txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+
+        return await withCheckedContinuation { cont in
+            queue.async {
+                do {
+                    try text.write(to: url, atomically: true, encoding: .utf8)
+                    cont.resume(returning: ExportResult(url: url, lines: recent))
+                } catch {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    /// 对照 Android exportLogs：优先按块读取文件末尾 500 行，取不到再用内存。
     func exportFile(note: String? = nil) -> URL? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -144,19 +205,11 @@ final class AppLog: ObservableObject {
         let url = dir.appendingPathComponent(name)
 
         // 等待已排队的文件写入完成，确保刚发生的错误也包含在导出里。
-        let history = queue.sync {
-            (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+        var recent = queue.sync {
+            LogRedactor.readTailLines(from: fileURL, limit: Self.exportLimit)
         }
-        var recent = LogRedactor.exportLines(history, limit: 500)
         if recent.isEmpty {
-            let memory = lines.map { line in
-                var text = "[\(line.timeText)] [\(line.level.rawValue)] \(line.message)"
-                if let detail = line.detail, !detail.isEmpty {
-                    text += "\n  " + detail.replacingOccurrences(of: "\n", with: "\n  ")
-                }
-                return text
-            }.joined(separator: "\n")
-            recent = LogRedactor.exportLines(memory, limit: 500)
+            recent = LogRedactor.exportLines(memoryFallbackText(), limit: Self.exportLimit)
         }
         guard !recent.isEmpty else { w("没有可导出的日志"); return nil }
         let text = header(note: note.map(Self.mask)) + "\n" + recent.joined(separator: "\n") + "\n"
@@ -195,6 +248,17 @@ final class AppLog: ObservableObject {
         queue.async { [weak self] in
             guard let self else { return }
             try? FileManager.default.removeItem(at: self.fileURL)
+        }
+    }
+
+    func clearAsync() async {
+        await MainActor.run { self.lines.removeAll() }
+        let url = fileURL
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async {
+                try? FileManager.default.removeItem(at: url)
+                cont.resume()
+            }
         }
     }
 

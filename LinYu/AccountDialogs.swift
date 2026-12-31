@@ -54,6 +54,7 @@ struct ChangePasswordDialog: View {
     @State private var codeDelivered = false
     @State private var generation = Session.shared.requestGeneration
     @State private var codeRequest: Task<Void, Never>?
+    @State private var countdownTask: Task<Void, Never>?
     @State private var sending = false
     @State private var countdown = 0
     @State private var submitting = false
@@ -87,7 +88,7 @@ struct ChangePasswordDialog: View {
                             AccountOutlinedField(title: "验证码", text: $code,
                                                  keyboard: .numberPad, contentType: .oneTimeCode)
                             Button {
-                                codeRequest = Task { await sendCode() }
+                                triggerSendCode()
                             } label: {
                                 Text(countdown > 0 ? "\(countdown)s" : sending ? "发送中…" : "发送")
                                     .font(.system(size: 13))
@@ -149,32 +150,54 @@ struct ChangePasswordDialog: View {
             }
         }
         .interactiveDismissDisabled(submitting)
-        .onDisappear { codeRequest?.cancel() }
+        .onDisappear {
+            codeRequest?.cancel()
+            countdownTask?.cancel()
+        }
     }
 
     private var canSendCode: Bool { !sending && countdown == 0 && currentPhone.count == 11 }
 
-    private func sendCode() async {
+    private func triggerSendCode() {
         guard canSendCode, SessionWork.isCurrent(generation), Session.shared.telephone == currentPhone else { return }
         sending = true
         errorText = nil
         codeDelivered = false
         code = ""
-        defer { sending = false }
+        codeRequest = Task { await performSendCode() }
+    }
+
+    private func performSendCode() async {
         do {
             try await SessionWork.$generation.withValue(generation) {
                 try await AuthService.sendSmsCode(phone: currentPhone, typeId: 2)
             }
+            sending = false
             guard SessionWork.isCurrent(generation), Session.shared.telephone == currentPhone else { return }
             codeDelivered = true
-            countdown = 60
-            while countdown > 0 {
-                try await Task.sleep(nanoseconds: 1_000_000_000)
-                countdown -= 1
-            }
+            startCountdown(seconds: 60)
         } catch {
+            sending = false
             guard !Task.isCancelled, SessionWork.isCurrent(generation), smsMode else { return }
             errorText = LoginFeedback.smsSendMessage(error)
+        }
+    }
+
+    private func startCountdown(seconds: Int) {
+        countdownTask?.cancel()
+        let deadline = Date().addingTimeInterval(TimeInterval(seconds))
+        countdown = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+        countdownTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    countdown = 0
+                    break
+                }
+                countdown = max(0, Int(ceil(remaining)))
+                let sleepNs = UInt64(min(remaining, 0.25) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: max(sleepNs, 20_000_000))
+            }
         }
     }
 
@@ -222,6 +245,8 @@ struct ChangePhoneDialog: View {
     @State private var codeRecipient: String?
     @State private var generation = Session.shared.requestGeneration
     @State private var codeRequest: Task<Void, Never>?
+    @State private var countdownTask: Task<Void, Never>?
+    @State private var cooldownDeadlines: [String: Date] = [:]
     @State private var sending = false
     @State private var countdown = 0
     @State private var submitting = false
@@ -250,7 +275,7 @@ struct ChangePhoneDialog: View {
                         AccountOutlinedField(title: "验证码", text: $code,
                                              keyboard: .numberPad, contentType: .oneTimeCode)
                         Button {
-                            codeRequest = Task { await sendCode() }
+                            triggerSendCode()
                         } label: {
                             Text(countdown > 0 ? "\(countdown)s" : sending ? "发送中…" : "发送")
                                 .font(.system(size: 13))
@@ -286,7 +311,10 @@ struct ChangePhoneDialog: View {
             }
         }
         .interactiveDismissDisabled(submitting)
-        .onDisappear { codeRequest?.cancel() }
+        .onDisappear {
+            codeRequest?.cancel()
+            countdownTask?.cancel()
+        }
     }
 
     private var canSend: Bool { !sending && countdown == 0 && newPhone.count == 11 }
@@ -297,30 +325,62 @@ struct ChangePhoneDialog: View {
         code = ""
         codeRecipient = nil
         errorText = nil
+        refreshCountdown()
     }
 
-    private func sendCode() async {
+    private func triggerSendCode() {
         guard canSend, SessionWork.isCurrent(generation) else { return }
         let recipient = newPhone
         sending = true
         errorText = nil
         code = ""
         codeRecipient = nil
-        defer { sending = false }
+        codeRequest = Task { await performSendCode(recipient: recipient) }
+    }
+
+    private func performSendCode(recipient: String) async {
         do {
             try await SessionWork.$generation.withValue(generation) {
                 try await AuthService.sendSmsCode(phone: recipient, typeId: 5)
             }
+            sending = false
             guard SessionWork.isCurrent(generation) else { return }
             if newPhone == recipient { codeRecipient = recipient }
-            countdown = 60
-            while countdown > 0 {
-                try await Task.sleep(nanoseconds: 1_000_000_000)
-                countdown -= 1
-            }
+            cooldownDeadlines[recipient] = Date().addingTimeInterval(60)
+            refreshCountdown()
         } catch {
+            sending = false
             guard !Task.isCancelled, SessionWork.isCurrent(generation), newPhone == recipient else { return }
             errorText = LoginFeedback.smsSendMessage(error)
+        }
+    }
+
+    private func refreshCountdown() {
+        countdownTask?.cancel()
+        let phoneKey = newPhone
+        guard let deadline = cooldownDeadlines[phoneKey] else {
+            countdown = 0
+            return
+        }
+        let initial = deadline.timeIntervalSinceNow
+        if initial <= 0 {
+            cooldownDeadlines.removeValue(forKey: phoneKey)
+            countdown = 0
+            return
+        }
+        countdown = max(0, Int(ceil(initial)))
+        countdownTask = Task { @MainActor in
+            while !Task.isCancelled, newPhone == phoneKey {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    cooldownDeadlines.removeValue(forKey: phoneKey)
+                    countdown = 0
+                    break
+                }
+                countdown = max(0, Int(ceil(remaining)))
+                let sleepNs = UInt64(min(remaining, 0.25) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: max(sleepNs, 20_000_000))
+            }
         }
     }
 

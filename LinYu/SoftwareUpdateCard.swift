@@ -121,7 +121,11 @@ struct SoftwareUpdateCard: View {
         return ("当前已是最新版本", colors.success)
     }
 
+    private let recentReleaseCount = 3
+    private let maxDisplayedReleaseCount = 10
+
     var body: some View {
+        let visibleNotes = Array(releases.notes.prefix(maxDisplayedReleaseCount))
         BaseCard {
             VStack(alignment: .leading, spacing: 0) {
                 Text("应用信息").font(.system(size: 16, weight: .semibold)).foregroundStyle(colors.textPrimary)
@@ -129,15 +133,15 @@ struct SoftwareUpdateCard: View {
                     .font(.system(size: 13)).foregroundStyle(colors.textSecondary).padding(.top, 4)
                 Text(status.0).font(.system(size: 13, weight: .medium))
                     .foregroundStyle(status.1).padding(.top, 8)
-                if !releases.notes.isEmpty {
+                if !visibleNotes.isEmpty {
                     Divider().overlay(colors.border).padding(.top, 14).padding(.bottom, 10)
                     HStack {
                         Text("更新日志").font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(colors.textPrimary)
                         Spacer()
-                        if releases.notes.count > 3 {
+                        if visibleNotes.count > recentReleaseCount {
                             Button { showAll.toggle() } label: {
-                                Text(showAll ? "收起" : "展开全部")
+                                Text(showAll ? "收起" : "展开")
                                     .font(.system(size: 12)).foregroundStyle(colors.accent)
                                     .frame(minHeight: 32)
                                     .contentShape(Rectangle())
@@ -145,7 +149,7 @@ struct SoftwareUpdateCard: View {
                         }
                     }
                     .padding(.bottom, 2)
-                    ForEach(showAll ? releases.notes : Array(releases.notes.prefix(3))) { release in
+                    ForEach(showAll ? visibleNotes : Array(visibleNotes.prefix(recentReleaseCount))) { release in
                         releaseRow(release)
                     }
                 }

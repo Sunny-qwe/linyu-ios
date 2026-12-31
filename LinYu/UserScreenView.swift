@@ -141,14 +141,11 @@ struct UserScreenView: View {
                 } label: {
                     Text("退出登录")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(colors.danger)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
+                        .background(colors.danger, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .contentShape(Rectangle())
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(colors.danger.opacity(0.5), lineWidth: 1)
-                        )
                 }
                 .buttonStyle(InstantButtonStyle())
                 .padding(.top, 8)

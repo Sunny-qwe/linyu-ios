@@ -5,7 +5,7 @@ enum LogRedactor {
         "loginCode", "password", "oldPassword", "useCode", "code", "smsCode",
         "signature", "token", "sign", "secret", "randomNumber", "random", "telephone", "telPhone",
         "newTelephone", "userId", "accountId", "name", "realName", "studentName",
-        "idCardNumber", "studentNumber", "cardNumber", "Authorization",
+        "idCardNumber", "studentNumber", "cardNumber", "coordinates", "Authorization",
     ].joined(separator: "|")
 
     static func mask(_ text: String) -> String {
@@ -13,7 +13,7 @@ enum LogRedactor {
             with: "$1****$2", options: .regularExpression)
         let json = #"(?i)("(?:\#(sensitiveKeys))"\s*:\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|[^,}\s\]]+)"#
         out = out.replacingOccurrences(of: json, with: "$1\"***\"", options: .regularExpression)
-        let form = #"(?i)(?<![\p{L}\p{N}_])((?:\#(sensitiveKeys))=)[^&\r\n{}]+"#
+        let form = #"(?i)(?<![\p{L}\p{N}_])((?:\#(sensitiveKeys))=)(?:[^"'&\s,{}\]]+(?:(?:,[ \t]*|[ \t]+)(?![\[\(]?[A-Za-z_][A-Za-z0-9_]*[ \t]*[:=])[^"'&\s,{}\]]+)*)"#
         out = out.replacingOccurrences(of: form, with: "$1***", options: .regularExpression)
         return out
     }
@@ -39,6 +39,48 @@ enum LogRedactor {
             }
         }
         return tail
+    }
+
+    /// 从日志文件尾部按块往前读取最多 [limit] 条清洗后的记录，避免整份读取 2MB 文件。
+    static func readTailLines(from fileURL: URL, limit: Int) -> [String] {
+        guard limit > 0, let handle = try? FileHandle(forReadingFrom: fileURL) else { return [] }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return [] }
+
+        var chunkBytes = UInt64(max(64 * 1024, limit * 512))
+        while true {
+            let start = fileSize > chunkBytes ? fileSize - chunkBytes : 0
+            do {
+                try handle.seek(toOffset: start)
+            } catch {
+                return []
+            }
+            let raw = (try? handle.readToEnd()) ?? Data()
+            let slice: Data
+            if start > 0 {
+                guard let newline = raw.firstIndex(of: 0x0A) else {
+                    if chunkBytes >= fileSize { return [] }
+                    chunkBytes = chunkBytes > UInt64.max / 2 ? fileSize : chunkBytes * 2
+                    continue
+                }
+                let next = raw.index(after: newline)
+                if next >= raw.endIndex {
+                    if chunkBytes >= fileSize { return [] }
+                    chunkBytes = chunkBytes > UInt64.max / 2 ? fileSize : chunkBytes * 2
+                    continue
+                }
+                slice = Data(raw[next...])
+            } else {
+                slice = raw
+            }
+
+            let text = String(decoding: slice, as: UTF8.self)
+            let cleaned = exportLines(text, limit: limit)
+            if cleaned.count >= limit || start == 0 {
+                return cleaned
+            }
+            chunkBytes = chunkBytes > UInt64.max / 2 ? fileSize : chunkBytes * 2
+        }
     }
 
     /// 对照 Android `AppLogger.truncateKeepTail`：超限时保留尾部字节并按换行边界对齐，
