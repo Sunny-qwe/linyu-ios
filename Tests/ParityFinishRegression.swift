@@ -113,23 +113,23 @@ enum ParityFinishRegression {
               ], "readTailLines 跳过尾部噪声行并与 exportLines 一致")
 
         var rgba: [UInt8] = []
-        func appendColor(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255, count: Int) {
-            for _ in 0..<count { rgba.append(contentsOf: [r, g, b, a]) }
+        func appendColor(into target: inout [UInt8], _ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255, count: Int) {
+            for _ in 0..<count { target.append(contentsOf: [r, g, b, a]) }
         }
-        appendColor(220, 40, 40, count: 50)
-        appendColor(40, 80, 220, count: 30)
-        appendColor(40, 190, 80, count: 15)
-        appendColor(220, 200, 40, count: 5)
+        appendColor(into: &rgba, 220, 40, 40, count: 50)
+        appendColor(into: &rgba, 40, 80, 220, count: 30)
+        appendColor(into: &rgba, 40, 190, 80, count: 15)
+        appendColor(into: &rgba, 220, 200, 40, count: 5)
         let palette = BackgroundThemePalette.extractColors(fromRGBA: rgba, maxColors: 5)
         check(palette.count == 4, "多主题色按主色提取出 4 个高区分度颜色")
         let filteredOut: [UInt8] = [0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255, 220, 40, 40, 0]
         check(BackgroundThemePalette.extractColors(fromRGBA: filteredOut).isEmpty, "黑白灰与透明像素被过滤")
         check(BackgroundThemePalette.extractColors(fromRGBA: []).isEmpty, "空像素返回空调色板")
         var closeShades: [UInt8] = []
-        appendColor(30, 100, 220, count: 30)
-        appendColor(35, 105, 225, count: 25)
-        appendColor(40, 110, 215, count: 20)
-        appendColor(220, 120, 40, count: 10)
+        appendColor(into: &closeShades, 30, 100, 220, count: 30)
+        appendColor(into: &closeShades, 35, 105, 225, count: 25)
+        appendColor(into: &closeShades, 40, 110, 215, count: 20)
+        appendColor(into: &closeShades, 220, 120, 40, count: 10)
         let dedup = BackgroundThemePalette.extractColors(fromRGBA: closeShades, maxColors: 5)
         let second = dedup.count >= 2 ? BackgroundThemePalette.rgbComponents(of: dedup[1]) : (r: 0.0, g: 0.0, b: 0.0)
         check(dedup.count >= 2 && second.r > second.b, "相近色相去重后保留次主色")
